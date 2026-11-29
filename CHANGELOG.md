@@ -7,6 +7,7 @@
 - ACP session management: `session/list`, `session/load` (replays the saved transcript into the editor as structured updates), `session/resume` (restores context without replay) and `session/close`, backed by the snapshot store and its writable lease.
 - ACP modes and configuration: switch between Default (approve mutating tools) and YOLO from the editor, pick the active model through a config option, and run `/model`, `/reason` and `/compact` as prompt commands. The pure provider-override helpers (`record_provider_override`, `realign_reasoning`) moved to `session/overrides.py`, shared by the CLI and ACP.
 - ACP image prompts and elicitation: attach images (stored as session assets through the existing image pipeline), and answer an `Ask` question through the editor's elicitation form when the client supports it; a decline is the same dismissal as the terminal.
+- Add an ACP wire-conformance test: the real `wizolt acp` subprocess is driven over stdio and every non-model response and notification is validated against the vendored official v1 JSON schema (`tests/fixtures/acp_schema_v1.json`). No new dependency — `jsonschema` is already required.
 
 ## 0.79.3 - 2026-11-24
 
