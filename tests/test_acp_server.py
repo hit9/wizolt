@@ -63,7 +63,7 @@ async def test_initialize_declares_baseline_capabilities(tmp_path, monkeypatch):
     try:
         result = await server.handle_request("initialize", {"protocolVersion": 1})
         assert result["protocolVersion"] == 1
-        assert result["agentCapabilities"]["loadSession"] is False
+        assert result["agentCapabilities"]["loadSession"] is True
         assert result["agentInfo"]["name"] == "wizolt"
         assert result["authMethods"] == []
     finally:
@@ -74,7 +74,7 @@ async def test_unknown_method_and_session_are_errors(tmp_path, monkeypatch):
     server, _ = await make_server(tmp_path, monkeypatch)
     try:
         with pytest.raises(Exception) as exc:
-            await server.handle_request("session/load", {})
+            await server.handle_request("session/delete", {})
         assert exc.value.code == METHOD_NOT_FOUND
         with pytest.raises(Exception) as exc:
             await server.handle_request("session/prompt", {"sessionId": "nope", "prompt": []})
@@ -176,5 +176,77 @@ async def test_yolo_skips_permission(tmp_path, monkeypatch):
         await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "run"}]})
         assert not any(m == "session/request_permission" for m, _ in conn.requests)
         assert [u["status"] for u in updates(conn, "tool_call_update") if u["toolCallId"] == "bash-1"][-1] == "completed"
+    finally:
+        await server.close()
+
+
+async def test_initialize_advertises_session_capabilities(tmp_path, monkeypatch):
+    server, _ = await make_server(tmp_path, monkeypatch)
+    try:
+        caps = (await server.handle_request("initialize", {}))["agentCapabilities"]
+        assert caps["loadSession"] is True
+        assert caps["sessionCapabilities"] == {"list": {}, "resume": {}, "close": {}}
+    finally:
+        await server.close()
+
+
+async def _persisted_session(tmp_path, monkeypatch, conn):
+    """A session with one saved turn (a Read call + answer), then closed so its lease is free."""
+    (tmp_path / "file.txt").write_text("contents here")
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    call = ToolCall("read-1", "Read", [{"path": "file.txt", "ranges": [[1, 0]]}], payload={"path": "file.txt"})
+    server._sessions[sid].agent.model = FakeModel([([call], ""), ([], "done")])
+    await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "read it"}]})
+    await server.handle_request("session/close", {"sessionId": sid})
+    return server, sid
+
+
+async def test_session_list_returns_saved_sessions(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await _persisted_session(tmp_path, monkeypatch, conn)
+    try:
+        result = await server.handle_request("session/list", {"cwd": str(tmp_path)})
+        assert sid in [s["sessionId"] for s in result["sessions"]]
+        info = next(s for s in result["sessions"] if s["sessionId"] == sid)
+        assert info["cwd"] == str(tmp_path)
+        assert info["updatedAt"]
+    finally:
+        await server.close()
+
+
+async def test_session_load_replays_transcript(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await _persisted_session(tmp_path, monkeypatch, conn)
+    try:
+        conn.notifications.clear()
+        await server.handle_request("session/load", {"sessionId": sid, "cwd": str(tmp_path), "mcpServers": []})
+        assert sid in server._sessions
+        assert "read it" in [u["content"]["text"] for u in updates(conn, "user_message_chunk")]
+        assert any(u["toolCallId"] == "read-1" for u in updates(conn, "tool_call"))
+        assert any(u["toolCallId"] == "read-1" and u["status"] == "completed" for u in updates(conn, "tool_call_update"))
+        assert "done" in "".join(u["content"]["text"] for u in updates(conn, "agent_message_chunk"))
+    finally:
+        await server.close()
+
+
+async def test_session_resume_restores_without_replay(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await _persisted_session(tmp_path, monkeypatch, conn)
+    try:
+        conn.notifications.clear()
+        await server.handle_request("session/resume", {"sessionId": sid, "cwd": str(tmp_path), "mcpServers": []})
+        assert sid in server._sessions
+        assert updates(conn, "user_message_chunk") == []
+        assert updates(conn, "agent_message_chunk") == []
+    finally:
+        await server.close()
+
+
+async def test_load_unknown_session_is_invalid_params(tmp_path, monkeypatch):
+    server, _ = await make_server(tmp_path, monkeypatch)
+    try:
+        with pytest.raises(Exception) as exc:
+            await server.handle_request("session/load", {"sessionId": "nope", "cwd": str(tmp_path), "mcpServers": []})
+        assert exc.value.code == -32602
     finally:
         await server.close()

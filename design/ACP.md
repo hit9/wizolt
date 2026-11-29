@@ -63,10 +63,16 @@ structured frontend uses them the same way.
   `session/new` carries an absolute working directory; `Session.cwd` already drives path
   resolution and the persistence partition, so no `chdir` is needed and several sessions can
   share one process.
-- **Capabilities are declared, not assumed.** This revision advertises `loadSession: false` and
-  text-only prompts. `session/load`/`list`, modes, slash commands, images, elicitation and client
-  `fs`/`terminal` are deferred, not silently half-done. Editor-provided `mcpServers` are accepted
-  and ignored: wizolt uses its own configured servers rather than merging a second config model.
+- **Capabilities are declared, not assumed.** `loadSession` and `sessionCapabilities`
+  (`list`/`resume`/`close`) are advertised; prompts stay text-only. Modes, slash commands, images,
+  elicitation and client `fs`/`terminal` are deferred, not silently half-done. Editor-provided
+  `mcpServers` are accepted and ignored: wizolt uses its own configured servers rather than merging
+  a second config model.
+- **History replay is structured, not terminal.** `session/load` streams the durable transcript
+  back through `bridge.replay_history` — user/assistant chunks and tool cards paired with their
+  stored results — reusing the same low-level helpers as `cli/resume.py` (image labels, reaction
+  split, codec internals) without importing the terminal stack. `session/resume` restores context
+  without replay; both share `load_session`'s writable lease and skill reload.
 - **Ask has no line input.** `question_fn` is left unset and the injected `input_fn` returns
   `None`, which Ask reads as a dismissal. ACP v1 elicitation is the future home for structured
   questions; until then a free-text page is honestly unanswerable.
@@ -83,7 +89,7 @@ releases its own lease before the error propagates.
 ## Phased plan
 
 1. **Done:** baseline chat, structured tool cards, allow-once/reject approval, cancel.
-2. Session load/list/resume from the snapshot store; a structured replay beside `cli/resume.py`.
+2. **Done:** session load/list/resume/close from the snapshot store; structured transcript replay.
 3. Modes and model/config switching; slash commands as `available_commands`; plan updates from Note.
 4. Elicitation for Ask; image prompts through `image.py`; client `fs`/`terminal` only with a
    demonstrated need — wizolt does its own IO, so these stay optional.

@@ -8,11 +8,15 @@ the final answer arrives either streamed or as one chunk when the provider does 
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
 from wizolt.agent.hooks import ToolEvent
-from wizolt.base import ToolCall
-from wizolt.tools import TOOL_REGISTRY, tooloutput
+from wizolt.agent.prompts import LIVE_FOLLOWUP_PREFIX, split_reaction
+from wizolt.base import ToolCall, ToolError
+from wizolt.image import ImageInputs
+from wizolt.session import SessionSnapshotCodec
+from wizolt.tools import TOOL_REGISTRY, tool_payload, tooloutput
 from wizolt.ui.acp.transport import Connection
 
 if TYPE_CHECKING:
@@ -105,17 +109,7 @@ class AcpBridge:
             except Exception:  # noqa: BLE001 - a malformed payload still gets a card, with a generic title.
                 args = []
             call = ToolCall(event.call_id, event.name, args, payload=event.arguments)
-            self._notify(
-                {
-                    "sessionUpdate": "tool_call",
-                    "toolCallId": event.call_id,
-                    "title": tooloutput.short_call(self._session, call),
-                    "kind": _KINDS.get(event.name, "other"),
-                    "status": "pending",
-                    "locations": [{"path": self._session.resolve_path(path)} for path in call.paths()],
-                    "rawInput": event.arguments,
-                }
-            )
+            self._announce_call(call)
         elif event.phase == "in_progress":
             self._update(event.call_id, "in_progress")
         else:
@@ -123,6 +117,71 @@ class AcpBridge:
             status = "completed" if event.phase == "completed" else "failed"
             content = [{"type": "content", "content": {"type": "text", "text": event.output}}] if event.output else None
             self._update(event.call_id, status, content)
+
+    def _announce_call(self, call: ToolCall) -> None:
+        raw_input = call.payload if isinstance(call.payload, dict) else {}
+        self._notify(
+            {
+                "sessionUpdate": "tool_call",
+                "toolCallId": call.id,
+                "title": tooloutput.short_call(self._session, call),
+                "kind": _KINDS.get(call.name, "other"),
+                "status": "pending",
+                "locations": [{"path": self._session.resolve_path(path)} for path in call.paths()],
+                "rawInput": raw_input,
+            }
+        )
+
+    def replay_history(self) -> None:
+        """Stream the durable transcript back as session/update -- the structured counterpart of
+        cli/resume.py's terminal replay, without importing the terminal stack. Call/result pairing
+        follows the stored tool results; internal and tool-role messages are not user-visible."""
+        transcript = self._session.transcript_messages or self._session.messages
+        tool_results = {
+            str(message.get("tool_call_id") or ""): message for message in transcript if message.get("role") == "tool" and message.get("tool_call_id")
+        }
+        for message in transcript:
+            if SessionSnapshotCodec.is_internal_message(message) or message.get("role") == "tool":
+                continue
+            role = str(message.get("role") or "")
+            content = ImageInputs.label_text(message).strip()
+            if role == "user":
+                if content and not ImageInputs.is_tool_observation(message):
+                    self._chunk("user_message_chunk", content.removeprefix(LIVE_FOLLOWUP_PREFIX.strip()).lstrip())
+            elif role == "assistant":
+                text = split_reaction(content)[1].strip()
+                if text:
+                    self._chunk("agent_message_chunk", text)
+                for raw in message.get("tool_calls") or []:
+                    call = self._transcript_tool_call(raw)
+                    if call is None:
+                        continue
+                    self._announce_call(call)
+                    result = tool_results.get(call.id) or {}
+                    status = "completed" if str(result.get("status") or "ok") == "ok" else "failed"
+                    output = str(result.get("content") or "")
+                    content_block = [{"type": "content", "content": {"type": "text", "text": output}}] if output else None
+                    self._update(call.id, status, content_block)
+
+    @staticmethod
+    def _transcript_tool_call(raw: object) -> ToolCall | None:
+        if not isinstance(raw, dict):
+            return None
+        raw_function = raw.get("function")
+        function = raw_function if isinstance(raw_function, dict) else {}
+        name = str(function.get("name") or "")
+        if not name:
+            return None
+        arguments = function.get("arguments")
+        try:
+            payload = json.loads(arguments, strict=False) if isinstance(arguments, str) else (arguments or {})
+        except json.JSONDecodeError:
+            payload = {}
+        try:
+            args = tool_payload(name, payload)
+        except ToolError:
+            args = [payload] if payload else []
+        return ToolCall(id=str(raw.get("id") or ""), name=name, args=args, payload=payload if isinstance(payload, dict) else {})
 
     async def _permission(self, call: ToolCall, _tool: Tool) -> tuple[bool, str]:
         result = await self._connection.request(

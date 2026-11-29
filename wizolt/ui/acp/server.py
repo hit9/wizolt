@@ -3,8 +3,8 @@
 The server owns session assembly and the fixed shutdown order (stop new turns, cancel and await
 the active turn, close agent resources, release the lease). It drives `Agent.run` directly on the
 connection's loop -- the embedding boundary DESIGN.md describes -- and never imports the terminal
-stack. Capabilities are declared honestly: this revision is baseline chat, tools, approval and
-cancel; session load/list, modes, images and client fs/terminal are not advertised.
+stack. Capabilities are declared honestly: baseline chat, tools, approval and cancel, plus session
+load/list/resume/close; modes, images and client fs/terminal are not advertised.
 """
 
 from __future__ import annotations
@@ -12,12 +12,16 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from wizolt.agent.engine import Agent
-from wizolt.agent.lifecycle import close_agent_resources, create_session
-from wizolt.base import __version__, run_blocking
+from wizolt.agent.lifecycle import close_agent_resources, create_session, load_session
+from wizolt.base import WizoltError, __version__, run_blocking
+from wizolt.config import Config, ConfigFile, RuntimeSettings
 from wizolt.image import UserInput
+from wizolt.providers.sync import CatalogRuntime
+from wizolt.session import SessionBusyError, SessionSnapshotStore
 from wizolt.ui.acp.bridge import AcpBridge
 from wizolt.ui.acp.transport import INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, Connection, RpcError
 
@@ -60,6 +64,14 @@ class AcpServer:
             return await self._session_new(params)
         if method == "session/prompt":
             return await self._session_prompt(params)
+        if method == "session/list":
+            return await self._session_list(params)
+        if method == "session/load":
+            return await self._restore_session(params, replay=True)
+        if method == "session/resume":
+            return await self._restore_session(params, replay=False)
+        if method == "session/close":
+            return await self._session_close(params)
         raise RpcError(METHOD_NOT_FOUND, f"Method not found: {method}")
 
     def handle_notification(self, method: str, params: dict) -> None:
@@ -73,7 +85,8 @@ class AcpServer:
         return {
             "protocolVersion": PROTOCOL_VERSION,
             "agentCapabilities": {
-                "loadSession": False,
+                "loadSession": True,
+                "sessionCapabilities": {"list": {}, "resume": {}, "close": {}},
                 "promptCapabilities": {"image": False, "audio": False, "embeddedContext": False},
             },
             "authMethods": [],
@@ -147,20 +160,84 @@ class AcpServer:
                 raise RpcError(INVALID_PARAMS, f"Unsupported content block: {kind}")
         return "\n\n".join(part for part in parts if part)
 
+    def _load_config(self) -> tuple[Config, RuntimeSettings, CatalogRuntime]:
+        data = ConfigFile.load(self._config_path)
+        catalog = CatalogRuntime(Config.data_dir_from(data))
+        config = Config.from_dict(data, policy=catalog.policy, path=ConfigFile.resolve_path(self._config_path))
+        settings = RuntimeSettings.from_dict(data, yolo=self._yolo)
+        return config, settings, catalog
+
+    async def _session_list(self, params: dict) -> dict:
+        data = ConfigFile.load(self._config_path)
+        data_dir = Config.data_dir_from(data)
+        cwd = str(params.get("cwd") or "")
+        entries = await run_blocking(lambda: SessionSnapshotStore.list_sessions(data_dir, cwd, all_projects=not cwd))
+        sessions = [
+            {
+                "sessionId": entry.uid,
+                "cwd": entry.cwd,
+                "title": entry.label(),
+                "updatedAt": datetime.fromtimestamp(entry.updated_at, tz=UTC).isoformat(),
+            }
+            for entry in entries
+        ]
+        return {"sessions": sessions}
+
+    async def _restore_session(self, params: dict, *, replay: bool) -> dict:
+        """session/load (replay the transcript) and session/resume (restore context only) share
+        assembly; load_session takes the writable lease and reloads skills before returning."""
+        cwd = str(params.get("cwd") or "")
+        session_id = str(params.get("sessionId") or "")
+        if not cwd or not session_id:
+            raise RpcError(INVALID_PARAMS, "session requires a sessionId and an absolute cwd")
+        if session_id in self._sessions:
+            raise RpcError(INVALID_REQUEST, "Session already active")
+        assert self._connection is not None
+        config, settings, catalog = self._load_config()
+        try:
+            session = load_session(session_id, config=config, settings=settings, cwd=cwd, catalog=catalog)
+        except SessionBusyError as error:
+            raise RpcError(INVALID_REQUEST, str(error)) from error
+        except WizoltError as error:
+            raise RpcError(INVALID_PARAMS, str(error)) from error
+        try:
+            session.next_hints_available = False
+            agent = Agent(session)
+            bridge = AcpBridge(self._connection, session.uid, agent)
+            discovery = asyncio.ensure_future(self._discover_mcp(session))
+            await agent.start_session()
+        except BaseException:
+            session.close()
+            raise
+        self._sessions[session.uid] = _Entry(session, agent, bridge, discovery)
+        if replay:
+            bridge.replay_history()
+        return {}
+
+    async def _session_close(self, params: dict) -> dict:
+        entry = self._sessions.pop(str(params.get("sessionId") or ""), None)
+        if entry is None:
+            raise RpcError(INVALID_PARAMS, "Unknown session")
+        await self._settle_entry(entry)
+        return {}
+
+    async def _settle_entry(self, entry: _Entry) -> None:
+        entry.agent.cancel()
+        if entry.turn is not None:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await entry.turn
+        if entry.discovery is not None:
+            entry.discovery.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await entry.discovery
+        with contextlib.suppress(Exception):
+            await close_agent_resources(entry.agent, reason="prompt_input_exit")
+        with contextlib.suppress(Exception):
+            entry.session.close()
+
     async def close(self) -> None:
         """Settle every session in the fixed order. The connection has already cancelled and
         awaited the turn tasks; what remains is resource shutdown and lease release."""
         for entry in self._sessions.values():
-            entry.agent.cancel()
-            if entry.turn is not None:
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await entry.turn
-            if entry.discovery is not None:
-                entry.discovery.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await entry.discovery
-            with contextlib.suppress(Exception):
-                await close_agent_resources(entry.agent, reason="prompt_input_exit")
-            with contextlib.suppress(Exception):
-                entry.session.close()
+            await self._settle_entry(entry)
         self._sessions.clear()

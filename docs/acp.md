@@ -25,10 +25,12 @@ editor never needs the keys.
 - Text prompts, streamed answers and reasoning, a card per tool call, and an approval prompt
   before a mutating tool runs.
 - Cancel from the editor stops the turn.
+- List saved sessions and resume one: the editor can load a past session (its history replays
+  into the window) or resume it without replay, and close it when done.
 
 ## What it does not do yet
 
-- No image prompts, and no resume or session list over ACP — start a fresh session each time.
+- No image prompts.
 - No `/` commands; drive configuration from the terminal or the config file.
 - An `Ask` question from the model is dismissed: this client has no free-text prompt to answer it.
 - Approvals are allow-once or reject; there is no "always allow".
