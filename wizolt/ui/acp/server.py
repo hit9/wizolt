@@ -146,6 +146,8 @@ class AcpServer:
             return await self._restore_session(params, replay=False)
         if method == "session/close":
             return await self._session_close(params)
+        if method == "session/delete":
+            return await self._session_delete(params)
         if method == "session/set_mode":
             return self._session_set_mode(params)
         if method == "session/set_config_option":
@@ -169,8 +171,8 @@ class AcpServer:
             "protocolVersion": PROTOCOL_VERSION,
             "agentCapabilities": {
                 "loadSession": True,
-                "sessionCapabilities": {"list": {}, "resume": {}, "close": {}},
-                "promptCapabilities": {"image": True, "audio": False, "embeddedContext": False},
+                "sessionCapabilities": {"list": {}, "resume": {}, "close": {}, "delete": {}},
+                "promptCapabilities": {"image": True, "audio": False, "embeddedContext": True},
             },
             "authMethods": [],
             "agentInfo": {"name": "wizolt", "version": __version__},
@@ -254,6 +256,9 @@ class AcpServer:
                 resource = block.get("resource") or {}
                 if "text" in resource:
                     parts.append(str(resource["text"]))
+                elif "blob" in resource and str(resource.get("mimeType", "")).startswith("image/"):
+                    images.append(await self._load_image(session, {"data": resource["blob"]}))
+                    parts.append(IMAGE_MARKER)
             else:
                 raise RpcError(INVALID_PARAMS, f"Unsupported content block: {kind}")
         text = "\n\n".join(part for part in parts if part)
@@ -560,6 +565,18 @@ class AcpServer:
         if entry is None:
             raise RpcError(INVALID_PARAMS, "Unknown session")
         await self._settle_entry(entry)
+        return {}
+
+    async def _session_delete(self, params: dict) -> dict:
+        uid = str(params.get("sessionId") or "")
+        if not uid:
+            raise RpcError(INVALID_PARAMS, "sessionId is required")
+        if uid in self._sessions:
+            raise RpcError(INVALID_PARAMS, "session is open; close it before deleting")
+        data_dir = Config.data_dir_from(ConfigFile.load(self._config_path))
+        deleted = await run_blocking(lambda: SessionSnapshotStore.delete_session(data_dir, uid))
+        if not deleted:
+            raise RpcError(INVALID_PARAMS, f"Unknown session: {uid}")
         return {}
 
     async def _settle_entry(self, entry: _Entry) -> None:

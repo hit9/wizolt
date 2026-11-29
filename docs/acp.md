@@ -37,6 +37,8 @@ editor never needs the keys.
 - The editor shows your context usage and the agent's plan (from `Note`) as it works, plus
   compaction progress and image-routing notices when the editor supports them.
 - Subagents the agent spawns appear as child sessions, each with its own live tool cards and answer.
+- Delete a saved session from the editor (an open session must be closed first).
+- Attach embedded context to a prompt: text or image resources, and resource links.
 
 ## What it does not do yet
 

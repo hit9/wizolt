@@ -146,4 +146,6 @@ releases its own lease before the error propagates.
   turn end — unlike steering, which joins the live turn. Low value before v2 (no real client triggers
   it), so it waits for the standard rather than a private extension.
 - **Client `fs`/`terminal` delegation**: route IO through the editor only on a demonstrated need.
-- **`authenticate`/`logout`, `session/delete`, audio/embeddedContext prompts**: not advertised.
+- **`authenticate`/`logout`, audio prompts**: not advertised. `session/delete` (rejects an open
+  session; `SessionSnapshotStore.delete_session` removes log + sidecar) and embeddedContext (text/image
+  resources, resource links) are done.

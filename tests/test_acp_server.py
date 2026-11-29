@@ -10,7 +10,7 @@ import pytest
 
 from wizolt.base import ImageRouteNotice, ToolCall
 from wizolt.ui.acp.server import AcpServer
-from wizolt.ui.acp.transport import METHOD_NOT_FOUND
+from wizolt.ui.acp.transport import METHOD_NOT_FOUND, RpcError
 
 
 class FakeConnection:
@@ -86,7 +86,7 @@ async def test_unknown_method_and_session_are_errors(tmp_path, monkeypatch):
     server, _ = await make_server(tmp_path, monkeypatch)
     try:
         with pytest.raises(Exception) as exc:
-            await server.handle_request("session/delete", {})
+            await server.handle_request("session/bogus", {})
         assert exc.value.code == METHOD_NOT_FOUND
         with pytest.raises(Exception) as exc:
             await server.handle_request("session/prompt", {"sessionId": "nope", "prompt": []})
@@ -197,7 +197,7 @@ async def test_initialize_advertises_session_capabilities(tmp_path, monkeypatch)
     try:
         caps = (await server.handle_request("initialize", {}))["agentCapabilities"]
         assert caps["loadSession"] is True
-        assert caps["sessionCapabilities"] == {"list": {}, "resume": {}, "close": {}}
+        assert caps["sessionCapabilities"] == {"list": {}, "resume": {}, "close": {}, "delete": {}}
     finally:
         await server.close()
 
@@ -661,5 +661,48 @@ async def test_subagent_spawn_announces_child(tmp_path, monkeypatch):
         subs = updates(conn, "subagent_update")
         assert subs and subs[0]["sessionId"] != sid
         assert subs[0]["title"] == "worker"
+    finally:
+        await server.close()
+
+
+async def test_capabilities_advertise_delete_and_embedded(tmp_path, monkeypatch):
+    server = AcpServer(FakeConnection())
+    result = await server.handle_request("initialize", {})
+    caps = result["agentCapabilities"]
+    assert "delete" in caps["sessionCapabilities"]
+    assert caps["promptCapabilities"]["embeddedContext"] is True
+
+
+async def test_delete_session(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        server._sessions[sid].agent.model = FakeModel([([], "done")])
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "hi"}]})
+        with pytest.raises(RpcError):  # an open session cannot be deleted
+            await server.handle_request("session/delete", {"sessionId": sid})
+        await server.handle_request("session/close", {"sessionId": sid})
+        assert await server.handle_request("session/delete", {"sessionId": sid}) == {}
+        listing = await server.handle_request("session/list", {})
+        assert all(s["sessionId"] != sid for s in listing["sessions"])
+        with pytest.raises(RpcError):  # already gone
+            await server.handle_request("session/delete", {"sessionId": sid})
+    finally:
+        await server.close()
+
+
+async def test_resource_and_link_prompts(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    try:
+        server._sessions[sid].agent.model = FakeModel([([], "ok")])
+        blocks = [
+            {"type": "resource", "resource": {"text": "embedded context", "uri": "file:///x.txt", "mimeType": "text/plain"}},
+            {"type": "resource_link", "uri": "file:///y.txt", "name": "y"},
+            {"type": "resource", "resource": {"blob": png, "uri": "file:///z.png", "mimeType": "image/png"}},
+        ]
+        result = await server.handle_request("session/prompt", {"sessionId": sid, "prompt": blocks})
+        assert result["stopReason"] == "end_turn"
     finally:
         await server.close()

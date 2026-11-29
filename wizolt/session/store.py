@@ -339,6 +339,17 @@ class SessionSnapshotStore:
         return data if isinstance(data, dict) else {}
 
     @classmethod
+    def delete_session(cls, data_dir: str, uid: str) -> bool:
+        """Delete a stored session's log and listing sidecar. False when no such session exists."""
+        for entry in cls.list_sessions(data_dir, all_projects=True):
+            if entry.uid == uid:
+                for path in (entry.path, cls.meta_path(data_dir, entry.cwd, uid)):
+                    with contextlib.suppress(OSError):
+                        os.unlink(path)
+                return True
+        return False
+
+    @classmethod
     def list_sessions(cls, data_dir: str, cwd: str = "", *, all_projects: bool = False) -> list[SessionEntry]:
         """Every stored session, newest first, without opening a single log.
 

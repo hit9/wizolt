@@ -15,6 +15,7 @@
 - ACP read-only reports: `/skills`, `/config` and `/catalog` (status) render the same text as the terminal. The listing cores moved to a terminal-free `wizolt/ui/reports.py` and `markdown_table` to `wizolt/ui/tables.py`; the terminal commands delegate, so behavior is unchanged.
 - ACP `/models` discovers the provider's remote model listing on demand. The discovery core moved to a terminal-free `wizolt/model/discovery.py`, shared with the terminal `/model` picker; the model dropdown still lists configured models (no network at session start).
 - ACP subagents: a spawned child is announced via `subagent_update` on its parent and routes its own live events through a child bridge; child turns run through `Agent.run`. `AcpSubagents` wires the subagent group's existing `on_created`/`on_changed`/`on_archived`/`driver` seams, leaving the subagent core and the terminal unchanged.
+- ACP `session/delete` (advertised; rejects an open session) backed by a new `SessionSnapshotStore.delete_session`, and the `embeddedContext` prompt capability: embedded text/image resources and resource links are accepted in prompts.
 
 ## 0.79.3 - 2026-11-24
 
