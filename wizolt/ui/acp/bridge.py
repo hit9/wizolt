@@ -16,6 +16,7 @@ from wizolt.agent.prompts import LIVE_FOLLOWUP_PREFIX, split_reaction
 from wizolt.base import DISMISSED, ToolCall, ToolError
 from wizolt.image import ImageInputs
 from wizolt.session import SessionSnapshotCodec
+from wizolt.session.types import PlanItem
 from wizolt.tools import TOOL_REGISTRY, AskSpec, tool_payload, tooloutput
 from wizolt.ui.acp.transport import Connection
 
@@ -72,6 +73,7 @@ class AcpBridge:
         self._open.clear()
         if answer and not self._saw_output:
             self._chunk("agent_message_chunk", answer)
+        self._emit_usage()
 
     def message(self, text: str) -> None:
         """A one-off agent message outside a streamed turn (a slash command's result)."""
@@ -129,6 +131,20 @@ class AcpBridge:
         elif kind == "reasoning":
             self._chunk("agent_thought_chunk", delta)
 
+    def _emit_plan(self) -> None:
+        """The Note plan as an ACP checklist; the basic `plan` update needs no client capability."""
+        status = {"todo": "pending", "doing": "in_progress", "done": "completed", "blocked": "pending"}
+        entries = []
+        for raw in self._session.state.plan:
+            item = PlanItem.parse(raw)
+            if item is not None:
+                entries.append({"content": item.text, "status": status.get(item.status, "pending"), "priority": "medium"})
+        self._notify({"sessionUpdate": "plan", "entries": entries})
+
+    def _emit_usage(self) -> None:
+        fill = self._session.context_fill()
+        self._notify({"sessionUpdate": "usage_update", "used": fill["used"], "size": fill["budget"]})
+
     def _tool_event(self, event: ToolEvent) -> None:
         if event.phase == "pending":
             self._open[event.call_id] = None
@@ -146,6 +162,8 @@ class AcpBridge:
             status = "completed" if event.phase == "completed" else "failed"
             content = [{"type": "content", "content": {"type": "text", "text": event.output}}] if event.output else None
             self._update(event.call_id, status, content)
+            if event.name == "Note" and event.phase == "completed":
+                self._emit_plan()
 
     def _announce_call(self, call: ToolCall) -> None:
         raw_input = call.payload if isinstance(call.payload, dict) else {}

@@ -447,3 +447,32 @@ async def test_mid_turn_prompt_steers_the_running_turn(tmp_path, monkeypatch):
         assert any("also this" in str(m.get("content")) for m in server._sessions[sid].session.messages)
     finally:
         await server.close()
+
+
+async def test_turn_emits_usage_update(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        server._sessions[sid].agent.model = FakeModel([([], "hello")])
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "hi"}]})
+        usage = updates(conn, "usage_update")
+        assert usage and usage[-1]["size"] > 0 and usage[-1]["used"] >= 0
+    finally:
+        await server.close()
+
+
+async def test_note_emits_plan_update(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        plan = [{"status": "doing", "text": "inspect"}, {"status": "todo", "text": "implement"}]
+        note = ToolCall("note-1", "Note", [{"replace_plan": plan}], payload={"replace_plan": plan})
+        server._sessions[sid].agent.model = FakeModel([([note], ""), ([], "done")])
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "plan it"}]})
+        plans = updates(conn, "plan")
+        assert plans
+        entries = plans[-1]["entries"]
+        assert entries[0] == {"content": "inspect", "status": "in_progress", "priority": "medium"}
+        assert entries[1]["status"] == "pending"
+    finally:
+        await server.close()

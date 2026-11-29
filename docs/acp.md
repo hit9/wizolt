@@ -32,6 +32,7 @@ editor never needs the keys.
   active model from the editor.
 - A few prompt commands: `/model NAME`, `/reason LEVEL`, and `/compact` (compacts at the next turn).
 - Image prompts: attach an image and wizolt sees it, stored as a session asset.
+- The editor shows your context usage and the agent's plan (from `Note`) as it works.
 
 ## What it does not do yet
 

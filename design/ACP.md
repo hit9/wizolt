@@ -87,6 +87,10 @@ structured frontend uses them the same way.
   mid-turn is not rejected: it is enqueued via `session.enqueue_user_input` (the typed-ahead path the
   engine claims at the next request boundary), and its response stays pending until the running turn
   ends, carrying that turn's stop reason. Slash commands still run immediately, mid-turn or not.
+- **Usage and plan are read-only projections.** `usage_update` reads `session.context_fill()` (the
+  status bar's own source) at turn end; the basic `plan` checklist projects `session.state.plan` when
+  a `Note` call completes. Both reuse existing state through the bridge's own wiring — the terminal's
+  hooks stay untouched, so TUI behavior is unchanged.
 - **History replay is structured, not terminal.** `session/load` streams the durable transcript
   back through `bridge.replay_history` — user/assistant chunks and tool cards paired with their
   stored results — reusing the same low-level helpers as `cli/resume.py` (image labels, reaction
@@ -122,7 +126,8 @@ releases its own lease before the error propagates.
   server drain that runs each held input as its own turn, resolving that prompt's response at its own
   turn end — unlike steering, which joins the live turn. Low value before v2 (no real client triggers
   it), so it waits for the standard rather than a private extension.
-- **Plan / usage / compaction / subagent updates** (`session/update` variants): Note→plan, token usage,
-  compaction progress and subagent progress are not surfaced yet.
+- **Compaction / subagent updates** (`session/update` variants): compaction progress (needs the client
+  `session.compaction` capability and an agent-owned compaction id) and subagent progress are not
+  surfaced yet. Usage and plan are done.
 - **Client `fs`/`terminal` delegation**: route IO through the editor only on a demonstrated need.
 - **`authenticate`/`logout`, `session/delete`, audio/embeddedContext prompts**: not advertised.
