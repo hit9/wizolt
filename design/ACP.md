@@ -1,0 +1,89 @@
+# ACP agent boundary
+
+How wizolt acts as an [Agent Client Protocol](https://agentclientprotocol.com) agent: an editor
+launches `wizolt acp` as a subprocess and drives one turn loop over JSON-RPC stdio. This records
+the boundary and the decisions that are easy to lose; the user-facing surface is `docs/acp.md`.
+
+## Where it sits
+
+`ui/acp/` is a frontend sibling of `ui/cli/`, not a reuse of `CommandLoop`. `CommandLoop` owns the
+terminal stack (Presentation, View, themes, prompt-toolkit); an ACP peer renders from structured
+events and has no terminal. The server therefore drives `Agent.run` directly on its own loop —
+the embedding boundary [One loop owns the session](DESIGN.md#one-loop-owns-the-session) already
+permits — and never imports `ui/cli`. `__main__` dispatches `acp` before the interactive CLI
+loads, the way `plugin` is dispatched, so the mode pays none of the terminal import cost.
+
+Three modules, each one job:
+
+- `transport.py` — JSON-RPC 2.0 over newline-delimited stdio. Framing, dispatch, request
+  correlation. No wizolt knowledge.
+- `server.py` — protocol methods, one wizolt session per `sessionId`, session assembly and the
+  fixed shutdown order. Declares capabilities honestly.
+- `bridge.py` — one agent's `UiHooks` reports → `session/update`; the approval seam →
+  `session/request_permission`. Presentation only; it never touches session state or the turn.
+
+## Timelines
+
+Full-duplex, three kinds per connection: a stdin reader that parses and dispatches (each request
+its own task, so `session/cancel` arrives while a prompt turn is parked), one stdout writer that
+serializes frames from a queue, and one turn task per active session. A synchronous hook callback
+only enqueues — it never blocks on the peer. This is the Communication principle: separate send
+and receive timelines, never wait on the other side before reading the next frame.
+
+## The two seams (protocol-neutral, not ACP-shaped)
+
+The engine already reports through `UiHooks`; ACP needed two facts it did not yet carry:
+
+- `on_tool_event(ToolEvent)` — a structured tool-call lifecycle (`pending` / `in_progress` /
+  `completed` / `failed` / `refused`). Every dispatched call reports `pending` exactly once and one
+  terminal phase; `in_progress` fires only when core execution begins, so a refused call never
+  claims to have run. The runner fires `pending` at the batch dispatch points (`_run_batch`,
+  `run_nested`), `in_progress` at the execution sites, and the terminal phase in
+  `finish`/`reject`/`skip_message`/`builtin_echo_message`/the plugin-produced branch. The textual
+  log through `output_fn` is independent: an embedding may want either without the other.
+- `permission_request(call, tool) -> (confirmed, reason)` — `confirm()` consults it after
+  shell-hook permissions settle, instead of drawing the typed/form prompt. It returns `confirm()`'s
+  own contract; a cancelled prompt is `(False, "")`. `None` keeps the interactive prompt, so the
+  CLI is unchanged.
+
+Both default to `None`. They are general embedding seams, not ACP specialization: a test or another
+structured frontend uses them the same way.
+
+## Decisions worth keeping
+
+- **The answer is streamed, with a fallback.** `on_stream("output")` becomes message chunks and
+  `reasoning` becomes thought chunks; `output_done` is the CLI's internal promotion signal and is
+  ignored. When the provider does not stream, no chunk fires, so the bridge publishes the returned
+  answer once at turn end. The textual `output_fn`/`final_output_fn` are sinks — re-publishing the
+  answer there would duplicate the stream.
+- **Closed cards are the bridge's job.** Cancellation settles unanswered calls into history
+  without a runner event, so the bridge tracks announced-but-unsettled calls and closes any left
+  open as `failed` when the turn ends. No spinner is stranded in the editor.
+- **`sessionId` is `session.uid`.** `create_session` gained a `cwd` parameter because ACP's
+  `session/new` carries an absolute working directory; `Session.cwd` already drives path
+  resolution and the persistence partition, so no `chdir` is needed and several sessions can
+  share one process.
+- **Capabilities are declared, not assumed.** This revision advertises `loadSession: false` and
+  text-only prompts. `session/load`/`list`, modes, slash commands, images, elicitation and client
+  `fs`/`terminal` are deferred, not silently half-done. Editor-provided `mcpServers` are accepted
+  and ignored: wizolt uses its own configured servers rather than merging a second config model.
+- **Ask has no line input.** `question_fn` is left unset and the injected `input_fn` returns
+  `None`, which Ask reads as a dismissal. ACP v1 elicitation is the future home for structured
+  questions; until then a free-text page is honestly unanswerable.
+
+## Error and shutdown strategy
+
+Standard JSON-RPC codes (`-32700` parse, `-32601` unknown method, `-32602` bad params, `-32603`
+turn failure). A cancelled turn returns `stopReason: cancelled`, not an error frame — the prompt
+handler catches `CancelledError` itself. EOF closes the connection, which cancels and awaits the
+turn tasks; `server.close()` then runs the fixed order from DESIGN.md: close agent resources
+(joins subagents, jobs, model, MCP) and release each session's lease. A session that fails assembly
+releases its own lease before the error propagates.
+
+## Phased plan
+
+1. **Done:** baseline chat, structured tool cards, allow-once/reject approval, cancel.
+2. Session load/list/resume from the snapshot store; a structured replay beside `cli/resume.py`.
+3. Modes and model/config switching; slash commands as `available_commands`; plan updates from Note.
+4. Elicitation for Ask; image prompts through `image.py`; client `fs`/`terminal` only with a
+   demonstrated need — wizolt does its own IO, so these stay optional.

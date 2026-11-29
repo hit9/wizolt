@@ -16,10 +16,11 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from wizolt.base import ApprovalView, ImageRouteNotice
+from wizolt.base import ApprovalView, ImageRouteNotice, ToolCall
 
 if TYPE_CHECKING:
     from wizolt.session import Session
+    from wizolt.tools.base import Tool
 
 # The Ask tool's question set, as (label, ...) specs, and the answers it gets back.
 QuestionFn = Callable[[list[Any]], Awaitable[list[str]]]
@@ -28,6 +29,23 @@ QuestionFn = Callable[[list[Any]], Awaitable[list[str]]]
 # "ready" when it produced a candidate the next request can apply, "finished" when it ends or is
 # dropped without one, "applied" when a request takes the candidate.
 HistorySummaryPhase = Literal["running", "ready", "finished", "applied"]
+
+# One tool call's lifecycle, as facts a structured presenter (an editor over ACP, a test) can
+# render without parsing log lines. Every dispatched call reports "pending" exactly once and
+# exactly one terminal phase ("completed", "failed", "refused"); "in_progress" fires only when
+# core execution actually begins, so a refused call never claims to have run. `output` on a
+# terminal event is the bounded text the model receives, not the full retained result.
+ToolPhase = Literal["pending", "in_progress", "completed", "failed", "refused"]
+
+
+@dataclass(frozen=True)
+class ToolEvent:
+    call_id: str
+    name: str
+    arguments: dict
+    phase: ToolPhase
+    output: str = ""
+    elapsed: float | None = None
 
 
 @dataclass
@@ -64,6 +82,14 @@ class UiHooks:
     on_history_summary: Callable[[HistorySummaryPhase], None] | None = None
 
     # -- ToolRunner and the tools it runs: the call-time seams.
+    # Structured tool-call lifecycle (see ToolEvent). None reports nothing; the textual log
+    # through output_fn is unaffected either way.
+    on_tool_event: Callable[[ToolEvent], None] | None = None
+    # Structured approval: when set, confirm() asks this instead of drawing the typed/form
+    # prompt, after shell-hook permissions are settled. Returns confirm()'s own contract,
+    # (confirmed, refusal reason); a cancelled prompt is (False, ""). None keeps the interactive
+    # prompt. The embedding owns unblocking its wait when the turn is cancelled.
+    permission_request: Callable[[ToolCall, Tool], Awaitable[tuple[bool, str]]] | None = None
     # A live one-line preview of a running command: start(budget) then output(stream, text).
     # None degrades to no preview.
     live_start: Callable[..., None] | None = None

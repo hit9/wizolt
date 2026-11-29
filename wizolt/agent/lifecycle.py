@@ -25,10 +25,11 @@ if TYPE_CHECKING:
     from wizolt.agent.engine import Agent
 
 
-def create_session(*, path: str | None = None, yolo: bool = False, theme: str = "") -> Session:
+def create_session(*, path: str | None = None, yolo: bool = False, theme: str = "", cwd: str = "") -> Session:
     data = ConfigFile.load(path)
     catalog = CatalogRuntime(Config.data_dir_from(data))
     session = Session(
+        cwd=cwd or os.getcwd(),
         config=Config.from_dict(data, policy=catalog.policy, path=ConfigFile.resolve_path(path)),
         settings=RuntimeSettings.from_dict(data, yolo=yolo, theme=theme),
         catalog=catalog,

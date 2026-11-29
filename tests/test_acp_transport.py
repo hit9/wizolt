@@ -1,0 +1,149 @@
+"""ACP transport: JSON-RPC framing, dispatch and correlation over real stdio pipes.
+
+The connection is exercised through its actual pipe transport (os.pipe fed into sys.stdin/stdout),
+so framing, the full-duplex reader and request correlation are the real behavior under test.
+"""
+
+import asyncio
+import json
+import os
+import sys
+from types import SimpleNamespace
+
+from wizolt.ui.acp.transport import METHOD_NOT_FOUND, Connection, RpcError
+
+
+class PipeHarness:
+    def __init__(self, conn, in_w, reader, read_transport):
+        self.conn = conn
+        self._in_w = in_w
+        self._reader = reader
+        self._read_transport = read_transport
+
+    def feed(self, frame):
+        os.write(self._in_w, (json.dumps(frame) + "\n").encode())
+
+    def feed_raw(self, data):
+        os.write(self._in_w, data)
+
+    async def read(self):
+        line = await asyncio.wait_for(self._reader.readline(), 3)
+        return json.loads(line)
+
+    def eof(self):
+        os.close(self._in_w)
+
+    async def close(self):
+        await self.conn.close()
+        self._read_transport.close()
+
+
+def _fdobj(fd):
+    # asyncio's pipe transports only need fileno(); they own and close the fd themselves. A stub
+    # avoids a FileIO wrapper whose finalizer would close the descriptor a second time.
+    return SimpleNamespace(fileno=lambda: fd, close=lambda: None)
+
+
+async def make_harness(monkeypatch, on_request, on_notification):
+    in_r, in_w = os.pipe()
+    out_r, out_w = os.pipe()
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=_fdobj(in_r)))
+    monkeypatch.setattr(sys, "stdout", SimpleNamespace(buffer=_fdobj(out_w)))
+    conn = Connection(on_request, on_notification)
+    await conn.start()
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader()
+    read_transport, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), _fdobj(out_r))
+    return PipeHarness(conn, in_w, reader, read_transport)
+
+
+async def test_request_response_roundtrip(monkeypatch):
+    async def on_request(method, params):
+        assert method == "ping"
+        return {"pong": params.get("n")}
+
+    harness = await make_harness(monkeypatch, on_request, lambda *_: None)
+    try:
+        harness.feed({"jsonrpc": "2.0", "id": 7, "method": "ping", "params": {"n": 3}})
+        response = await harness.read()
+        assert response == {"jsonrpc": "2.0", "id": 7, "result": {"pong": 3}}
+    finally:
+        await harness.close()
+
+
+async def test_notification_dispatch_without_response(monkeypatch):
+    seen = []
+    harness = await make_harness(monkeypatch, lambda *_: None, lambda m, p: seen.append((m, p)))
+    try:
+        harness.feed({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "s"}})
+        await asyncio.sleep(0.05)
+        assert seen == [("session/cancel", {"sessionId": "s"})]
+    finally:
+        await harness.close()
+
+
+async def test_parse_error(monkeypatch):
+    harness = await make_harness(monkeypatch, lambda *_: None, lambda *_: None)
+    try:
+        harness.feed_raw(b"this is not json\n")
+        response = await harness.read()
+        assert response["error"]["code"] == -32700
+        assert response["id"] is None
+    finally:
+        await harness.close()
+
+
+async def test_handler_rpc_error_becomes_error_frame(monkeypatch):
+    async def on_request(method, params):
+        raise RpcError(METHOD_NOT_FOUND, "nope")
+
+    harness = await make_harness(monkeypatch, on_request, lambda *_: None)
+    try:
+        harness.feed({"jsonrpc": "2.0", "id": 1, "method": "unknown", "params": {}})
+        response = await harness.read()
+        assert response["error"]["code"] == METHOD_NOT_FOUND
+    finally:
+        await harness.close()
+
+
+async def test_agent_to_client_request_correlation(monkeypatch):
+    harness = await make_harness(monkeypatch, lambda *_: None, lambda *_: None)
+    try:
+        pending = asyncio.ensure_future(harness.conn.request("session/request_permission", {"x": 1}))
+        outgoing = await harness.read()
+        assert outgoing["method"] == "session/request_permission"
+        request_id = outgoing["id"]
+        harness.feed({"jsonrpc": "2.0", "id": request_id, "result": {"outcome": "selected"}})
+        assert await asyncio.wait_for(pending, 3) == {"outcome": "selected"}
+    finally:
+        await harness.close()
+
+
+async def test_slow_handler_does_not_block_the_reader(monkeypatch):
+    release = asyncio.Event()
+    seen = []
+
+    async def on_request(method, params):
+        await release.wait()
+        return {"done": True}
+
+    harness = await make_harness(monkeypatch, on_request, lambda m, p: seen.append(m))
+    try:
+        harness.feed({"jsonrpc": "2.0", "id": 1, "method": "slow", "params": {}})
+        harness.feed({"jsonrpc": "2.0", "method": "session/cancel", "params": {}})
+        await asyncio.sleep(0.05)
+        assert seen == ["session/cancel"]  # the notification arrived while the request was parked
+        release.set()
+        assert (await harness.read())["result"] == {"done": True}
+    finally:
+        await harness.close()
+
+
+async def test_eof_ends_serve(monkeypatch):
+    harness = await make_harness(monkeypatch, lambda *_: None, lambda *_: None)
+    try:
+        serving = asyncio.ensure_future(harness.conn.serve())
+        harness.eof()
+        await asyncio.wait_for(serving, 3)
+    finally:
+        await harness.close()

@@ -1,0 +1,180 @@
+"""ACP server: protocol methods, structured tool events, approval and cancel, at the wire boundary.
+
+The model is the external uncertainty, so it is faked (the same seam tests/test_agent_flow.py uses);
+session assembly, the runner, the bridge and the protocol handling are the real behavior under test.
+"""
+
+import asyncio
+
+import pytest
+
+from wizolt.base import ToolCall
+from wizolt.ui.acp.server import AcpServer
+from wizolt.ui.acp.transport import METHOD_NOT_FOUND
+
+
+class FakeConnection:
+    """Records notifications and answers permission requests with a canned outcome."""
+
+    def __init__(self, outcome=None):
+        self.notifications = []
+        self.requests = []
+        self.outcome = outcome if outcome is not None else {"outcome": {"outcome": "selected", "optionId": "allow"}}
+
+    def send_notification(self, method, params):
+        self.notifications.append((method, params))
+
+    async def request(self, method, params):
+        self.requests.append((method, params))
+        return self.outcome
+
+
+class FakeModel:
+    """One canned (tool_calls, answer) per request, in order; the last repeats."""
+
+    def __init__(self, turns):
+        self.turns = list(turns)
+        self.calls = 0
+        self.hooks = None
+
+    async def request(self, messages, tools=None, *, reason="normal"):
+        calls, answer = self.turns[min(self.calls, len(self.turns) - 1)]
+        self.calls += 1
+        return {"role": "assistant", "content": answer}, calls, answer
+
+    async def close(self):
+        pass
+
+
+def updates(conn, kind=None):
+    return [p["update"] for m, p in conn.notifications if m == "session/update" and (kind is None or p["update"].get("sessionUpdate") == kind)]
+
+
+async def make_server(tmp_path, monkeypatch, conn=None, yolo=False):
+    data = {"paths": {"data_dir": str(tmp_path / "data")}}
+    monkeypatch.setattr("wizolt.agent.lifecycle.ConfigFile.load", lambda path=None: data)
+    server = AcpServer(conn if conn is not None else FakeConnection(), yolo=yolo)
+    result = await server.handle_request("session/new", {"cwd": str(tmp_path)})
+    return server, result["sessionId"]
+
+
+async def test_initialize_declares_baseline_capabilities(tmp_path, monkeypatch):
+    server, _ = await make_server(tmp_path, monkeypatch)
+    try:
+        result = await server.handle_request("initialize", {"protocolVersion": 1})
+        assert result["protocolVersion"] == 1
+        assert result["agentCapabilities"]["loadSession"] is False
+        assert result["agentInfo"]["name"] == "wizolt"
+        assert result["authMethods"] == []
+    finally:
+        await server.close()
+
+
+async def test_unknown_method_and_session_are_errors(tmp_path, monkeypatch):
+    server, _ = await make_server(tmp_path, monkeypatch)
+    try:
+        with pytest.raises(Exception) as exc:
+            await server.handle_request("session/load", {})
+        assert exc.value.code == METHOD_NOT_FOUND
+        with pytest.raises(Exception) as exc:
+            await server.handle_request("session/prompt", {"sessionId": "nope", "prompt": []})
+        assert exc.value.code == -32602
+    finally:
+        await server.close()
+
+
+async def test_prompt_streams_answer_as_a_chunk_when_model_does_not_stream(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        server._sessions[sid].agent.model = FakeModel([([], "hello world")])
+        result = await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "hi"}]})
+        assert result == {"stopReason": "end_turn"}
+        chunks = updates(conn, "agent_message_chunk")
+        assert "".join(c["content"]["text"] for c in chunks) == "hello world"
+    finally:
+        await server.close()
+
+
+async def test_read_tool_emits_pending_progress_completed(tmp_path, monkeypatch):
+    (tmp_path / "file.txt").write_text("contents here")
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        call = ToolCall("read-1", "Read", [{"path": "file.txt", "ranges": [[1, 0]]}], payload={"path": "file.txt"})
+        server._sessions[sid].agent.model = FakeModel([([call], ""), ([], "done")])
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "read it"}]})
+        calls = updates(conn, "tool_call")
+        assert len(calls) == 1
+        assert calls[0]["toolCallId"] == "read-1"
+        assert calls[0]["kind"] == "read"
+        assert calls[0]["status"] == "pending"
+        assert calls[0]["locations"] == [{"path": str(tmp_path / "file.txt")}]
+        statuses = [u["status"] for u in updates(conn, "tool_call_update") if u["toolCallId"] == "read-1"]
+        assert statuses == ["in_progress", "completed"]
+        completed = next(u for u in updates(conn, "tool_call_update") if u["status"] == "completed")
+        assert "contents here" in completed["content"][0]["content"]["text"]
+    finally:
+        await server.close()
+
+
+async def test_permission_allow_runs_the_call(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        call = ToolCall("bash-1", "Bash", ["touch marker"], payload={"command": "touch marker"})
+        server._sessions[sid].agent.model = FakeModel([([call], ""), ([], "done")])
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "run"}]})
+        assert any(m == "session/request_permission" for m, _ in conn.requests)
+        statuses = [u["status"] for u in updates(conn, "tool_call_update") if u["toolCallId"] == "bash-1"]
+        assert statuses[-1] == "completed"
+    finally:
+        await server.close()
+
+
+async def test_permission_reject_refuses_the_call(tmp_path, monkeypatch):
+    conn = FakeConnection(outcome={"outcome": {"outcome": "selected", "optionId": "reject"}})
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        call = ToolCall("bash-1", "Bash", ["touch marker"], payload={"command": "touch marker"})
+        server._sessions[sid].agent.model = FakeModel([([call], ""), ([], "done")])
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "run"}]})
+        statuses = [u["status"] for u in updates(conn, "tool_call_update") if u["toolCallId"] == "bash-1"]
+        assert "in_progress" not in statuses  # a refused call never claims to have run
+        assert statuses[-1] == "failed"
+    finally:
+        await server.close()
+
+
+async def test_cancel_returns_cancelled_stop_reason(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    started = asyncio.Event()
+
+    class SlowModel(FakeModel):
+        async def request(self, messages, tools=None, *, reason="normal"):
+            started.set()
+            await asyncio.sleep(30)
+
+    try:
+        server._sessions[sid].agent.model = SlowModel([([], "never")])
+        turn = asyncio.ensure_future(server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "hi"}]}))
+        await asyncio.wait_for(started.wait(), 2)
+        server.handle_notification("session/cancel", {"sessionId": sid})
+        result = await asyncio.wait_for(turn, 5)
+        assert result == {"stopReason": "cancelled"}
+    finally:
+        await server.close()
+
+
+async def test_yolo_skips_permission(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn, yolo=True)
+    try:
+        call = ToolCall("bash-1", "Bash", ["touch marker"], payload={"command": "touch marker"})
+        server._sessions[sid].agent.model = FakeModel([([call], ""), ([], "done")])
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "run"}]})
+        assert not any(m == "session/request_permission" for m, _ in conn.requests)
+        assert [u["status"] for u in updates(conn, "tool_call_update") if u["toolCallId"] == "bash-1"][-1] == "completed"
+    finally:
+        await server.close()

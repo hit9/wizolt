@@ -98,6 +98,7 @@ appearance-reference
 catalog
 agents
 mcp
+acp
 skills
 plugins
 hooks

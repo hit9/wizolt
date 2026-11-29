@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add an Agent Client Protocol frontend: `wizolt acp` runs wizolt as an ACP agent over stdio, so editors such as Zed, T3 Code, JetBrains and Neovim can drive it. This first revision covers baseline chat with streamed answers and reasoning, a structured card per tool call, allow-once/reject approval in the editor, and cancel; session load/list, modes, slash commands, image prompts and elicitation are not yet advertised. See [Editor integration](https://wizolt.readthedocs.io/acp.html).
+- Add two protocol-neutral embedding seams to `UiHooks`: `on_tool_event` (a structured tool-call lifecycle) and `permission_request` (structured approval). Both default to `None`, so the terminal CLI is unchanged.
+
 ## 0.79.3 - 2026-11-24
 
 - Keep terminal startup and agent-switch acceptance tests from waiting for the idle starfield to expire after a resize or modal closes.

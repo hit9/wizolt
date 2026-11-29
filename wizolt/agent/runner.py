@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Literal, TypeVar
 
 from wizolt.agent.context import ContextManager
-from wizolt.agent.hooks import UiHooks
+from wizolt.agent.hooks import ToolEvent, ToolPhase, UiHooks
 from wizolt.agent.results import result_receipts
 from wizolt.agent.vision import VisionObserver
 from wizolt.base import (
@@ -233,6 +233,13 @@ class ToolRunner:
                 block = LogBlock([self.rooted(block)], gutter=True)
         self.output_fn(block)
 
+    def tool_event(self, call: ToolCall, phase: ToolPhase, output: str = "", elapsed: float | None = None) -> None:
+        """Report one structured lifecycle fact when a presenter asked for them. The textual log
+        is independent: an embedding may want events with no log, or the log with no events."""
+        if self.hooks.on_tool_event is not None:
+            arguments = dict(call.payload) if isinstance(call.payload, dict) else {}
+            self.hooks.on_tool_event(ToolEvent(call.id, call.name, arguments, phase, output, elapsed))
+
     @classmethod
     def rooted(cls, block: LogBlock) -> LogBlock:
         """Give a nested block's root lines the tree's continuation edge.
@@ -446,6 +453,8 @@ class ToolRunner:
         # Shared, mutated across segments: `first` controls which display carries batch_suffix;
         # `refused` short-circuits the rest of the batch once a confirmation is declined.
         state = {"first": True, "refused": False}
+        for call in calls:
+            self.tool_event(call, "pending")
         echoed = self.session.config.provider.builtin_function_names()
         index = 0
         while index < len(calls):
@@ -475,6 +484,8 @@ class ToolRunner:
         validated by the script boundary before any of them reached here."""
 
         calls = list(request.calls)
+        for call in calls:
+            self.tool_event(call, "pending")
         if not request.batch:
             status, message, _ = await self._run_nested_one(calls[0])
             return [(status, message)]
@@ -591,6 +602,7 @@ class ToolRunner:
             # Produced by a plugin: recorded as such, never as if the tool had run.
             display = f"{tooloutput.short_call(self.session, call)} [plugin {owner}]"
             self.emit(LogBlock([LogLine(display, oneline(result.content, 120), LogRole.TOOL if status == "ok" else LogRole.ERROR, LogEdge.BRANCH)]))
+            self.tool_event(call, "completed" if status == "ok" else "failed", result.content)
             return status, self.tool_message(call, "", result.content, status=status, display=display), None
         if result.content != core_outcome["message"]:
             # Subagent proof of delivery describes the output the tool produced; a rewritten
@@ -665,10 +677,12 @@ class ToolRunner:
         content = json.dumps(payload, ensure_ascii=False)
         label = builtin_tool_label(call.name)
         self.emit(LogBlock([LogLine(label, oneline(content, 120), LogRole.TOOL, LogEdge.BRANCH)]))
+        self.tool_event(call, "completed", content)
         return {"role": "tool", "tool_call_id": call.id, "name": call.name, "content": content}
 
     def skip_message(self, call: ToolCall) -> Json:
         content = self.tool_message(call, "", "Skipped: previous tool call was refused", status="failed")
+        self.tool_event(call, "failed", "Skipped: previous tool call was refused")
         return {"role": "tool", "tool_call_id": call.id, "content": content}
 
     async def run_serial(self, segment: list[ToolCall], batch_suffix: str, state: dict[str, bool], observations: list[Json]) -> list[Json]:
@@ -784,6 +798,7 @@ class ToolRunner:
                 raise ToolError(call.error)
             # Native async calls are cancelled at their resource; other read-only tools remain
             # bounded blocking work whose executor future is awaited through cancellation.
+            self.tool_event(call, "in_progress")
             async with self.execution(call, tool):
                 output = await (tool.call() if inspect.iscoroutinefunction(tool.call) else self._run_in_executor(tool.call))
         except ToolError as error:
@@ -914,6 +929,7 @@ class ToolRunner:
                 self.emit(toolblocks.running_line(self.session, call, d, batch_suffix))
                 d.nested_display = True
             executing = True
+            self.tool_event(call, "in_progress")
             if detached is not None:
                 detached["executed"] = True
             async with self.execution(call, tool):
@@ -990,6 +1006,7 @@ class ToolRunner:
             if d.nested_display
             else toolblocks.reject_display(self.session, call, output, d=d)
         )
+        self.tool_event(call, "failed", text)
         return self.tool_message(call, "", text, status="rejected", display=d.display, bound=not recovery_output)
 
     async def finish(
@@ -1045,6 +1062,9 @@ class ToolRunner:
             # Keep proof of delivery with the matching message, never with rendered text or
             # the Session yet: cancellation can still discard this whole tool batch.
             self._result_receipts[call.id] = result_receipts(model_text)
+        phase: ToolPhase = ("refused" if "user refused" in model_text else "failed") if failed else "completed"
+        event_output = self.context.bound_output(model_text, path=artifact_path, budget=self.output_budget(call)) if bound else model_text
+        self.tool_event(call, phase, event_output, elapsed)
         return self.tool_message(call, key, model_text, status="failed" if failed else "ok", display=d.display, bound=bound, artifact_path=artifact_path)
 
     async def presented_display(
@@ -1160,6 +1180,8 @@ class ToolRunner:
             return False, permission.reason
         if permission.permission == "allow" and not force_prompt and not tool.always_confirms():
             return True, ""
+        if self.hooks.permission_request is not None:
+            return await self.await_user(self.hooks.permission_request(call, tool))
         # Decided before the brief is drawn: the brief needs the actions either way -- live in the
         # form, or spelled out in the typed legend when there is no form to show them.
         actions = toolblocks.approval_actions(tool)

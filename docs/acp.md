@@ -1,0 +1,41 @@
+# Editor integration (ACP)
+
+wizolt can run as an [Agent Client Protocol](https://agentclientprotocol.com) agent, so an
+editor drives it instead of the terminal. You get the same agent — streaming answers, tool
+cards, approval prompts and cancel — rendered inside the editor. Clients that speak ACP
+include Zed, T3 Code, JetBrains, Neovim and Emacs.
+
+## Running it
+
+```sh
+wizolt acp
+```
+
+This speaks JSON-RPC over stdin/stdout; it is not a mode you type into. Point your editor's
+ACP agent command at `wizolt acp` (with `--config <path>` to use a specific config, or
+`--yolo` to skip approvals). The editor launches it as a subprocess and owns the window.
+
+wizolt reads the same `config.toml` and `secrets.toml` as the terminal, so your providers,
+keys and MCP servers are already there. Sign in once on the machine running wizolt; the
+editor never needs the keys.
+
+## What this release does
+
+- One conversation per session, in the directory the editor opens.
+- Text prompts, streamed answers and reasoning, a card per tool call, and an approval prompt
+  before a mutating tool runs.
+- Cancel from the editor stops the turn.
+
+## What it does not do yet
+
+- No image prompts, and no resume or session list over ACP — start a fresh session each time.
+- No `/` commands; drive configuration from the terminal or the config file.
+- An `Ask` question from the model is dismissed: this client has no free-text prompt to answer it.
+- Approvals are allow-once or reject; there is no "always allow".
+- MCP servers come from your wizolt config. Servers the editor passes in are ignored.
+
+## Safety
+
+The same boundary as the terminal applies: wizolt edits files and runs commands where it
+starts, with **no sandbox of its own**. Approvals gate mutating tools unless you pass
+`--yolo`. See [Safety](safety.md).
