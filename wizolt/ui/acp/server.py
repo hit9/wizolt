@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 from wizolt.agent.engine import Agent
 from wizolt.agent.lifecycle import close_agent_resources, create_session, load_session
 from wizolt.base import WizoltError, __version__, run_blocking
-from wizolt.config import Config, ConfigFile, RuntimeSettings
+from wizolt.config import PROVIDER_API_CHOICES, Config, ConfigFile, RuntimeSettings
 from wizolt.image import IMAGE_MARKER, ImageRef, UserInput
 from wizolt.providers.sync import CatalogRuntime
 from wizolt.session import SessionBusyError, SessionSnapshotStore
@@ -43,7 +43,12 @@ _MODES = (
 # The commands this frontend can run without a terminal picker; invoked as "/name args" prompts.
 _COMMANDS = (
     {"name": "model", "description": "Switch the active model", "input": {"hint": "model name"}},
+    {"name": "provider", "description": "Switch the active provider", "input": {"hint": "provider name"}},
     {"name": "reason", "description": "Set the reasoning effort", "input": {"hint": "effort level"}},
+    {"name": "api", "description": "Set the request API wire", "input": {"hint": "auto|chat|responses|anthropic"}},
+    {"name": "yolo", "description": "Toggle auto-approval of mutating tools"},
+    {"name": "strict", "description": "Toggle strict tool calling"},
+    {"name": "status", "description": "Show model, context usage and mode"},
     {"name": "compact", "description": "Compact the conversation context at the next turn"},
 )
 
@@ -289,15 +294,18 @@ class AcpServer:
         provider = session.config.provider
         models = [m for m in dict.fromkeys([*provider.available_models, provider.model]) if m]
         return [
-            {
-                "id": "model",
-                "name": "Model",
-                "category": "model",
-                "type": "select",
-                "currentValue": provider.model,
-                "options": [{"value": m, "name": m} for m in models],
-            }
+            self._select("model", "Model", provider.model, models, "model"),
+            self._select("provider", "Provider", session.config.active_provider, list(session.config.providers)),
+            self._select("reasoning", "Reasoning", provider.reasoning, session.policy.reasoning_choices(provider)),
+            self._select("api", "API", provider.api, PROVIDER_API_CHOICES),
         ]
+
+    @staticmethod
+    def _select(option_id: str, name: str, current: str, values: list[str] | tuple[str, ...], category: str | None = None) -> dict:
+        option = {"id": option_id, "name": name, "type": "select", "currentValue": current, "options": [{"value": v, "name": v} for v in values]}
+        if category is not None:
+            option["category"] = category
+        return option
 
     def _announce_commands(self, session_id: str) -> None:
         assert self._connection is not None
@@ -333,14 +341,22 @@ class AcpServer:
         if entry is None:
             raise RpcError(INVALID_PARAMS, "Unknown session")
         config_id = str(params.get("configId", ""))
-        if config_id != "model":
-            raise RpcError(INVALID_PARAMS, f"Unknown config option: {config_id}")
         value = params.get("value")
         if not isinstance(value, str) or not value:
-            raise RpcError(INVALID_PARAMS, "model value must be a non-empty string")
-        self._set_model(entry.session, value)
-        self._announce_config(entry.session)
-        return {"configOptions": self._config_options(entry.session)}
+            raise RpcError(INVALID_PARAMS, "config option value must be a non-empty string")
+        session = entry.session
+        if config_id == "model":
+            self._set_model(session, value)
+        elif config_id == "provider":
+            self._set_provider(session, value)
+        elif config_id == "reasoning":
+            self._set_reasoning(session, value)
+        elif config_id == "api":
+            self._set_api(session, value)
+        else:
+            raise RpcError(INVALID_PARAMS, f"Unknown config option: {config_id}")
+        self._announce_config(session)
+        return {"configOptions": self._config_options(session)}
 
     def _set_model(self, session: Session, model: str) -> str:
         provider = session.config.provider
@@ -352,32 +368,81 @@ class AcpServer:
         return "\n".join(lines)
 
     def _set_reasoning(self, session: Session, value: str) -> str:
-        if not value:
-            return "Usage: /reason LEVEL"
         choices = session.policy.reasoning_choices(session.config.provider)
-        if value not in choices:
-            return "Usage: /reason " + "|".join(choices)
+        if not value or value not in choices:
+            raise RpcError(INVALID_PARAMS, "Usage: /reason " + "|".join(choices))
         session.config.provider.reasoning = value
         record_provider_override(session, "reasoning", value)
         return "Set provider.reasoning = " + value
+
+    def _set_provider(self, session: Session, name: str) -> str:
+        if name not in session.config.providers:
+            raise RpcError(INVALID_PARAMS, "Unknown provider: " + name)
+        session.config.active_provider = name
+        record_provider_override(session, "active_provider", name)
+        lines = ["Set provider = " + name]
+        if realigned := realign_reasoning(session):
+            lines.append(realigned)
+        return "\n".join(lines)
+
+    def _set_api(self, session: Session, value: str) -> str:
+        if value not in PROVIDER_API_CHOICES:
+            raise RpcError(INVALID_PARAMS, "Usage: /api " + "|".join(PROVIDER_API_CHOICES))
+        session.config.provider.api = value
+        record_provider_override(session, "api", value)
+        return "Set provider.api = " + value
+
+    def _status_text(self, session: Session) -> str:
+        provider = session.config.provider
+        fill = session.context_fill()
+        return "\n".join(
+            [
+                f"provider: {session.config.active_provider}",
+                f"model: {provider.model}",
+                f"api: {provider.api}",
+                f"reasoning: {provider.reasoning}",
+                f"context: {fill['used']}/{fill['budget']} ({fill['percent']}%)",
+                f"mode: {'yolo' if session.settings.yolo else 'default'}",
+            ]
+        )
 
     def _run_command(self, entry: _Entry, text: str) -> dict:
         name, _, args = text[1:].partition(" ")
         name, args = name.strip(), args.strip()
         session = entry.session
-        if name == "model":
-            if not args:
-                result = "Usage: /model MODEL"
-            else:
+        try:
+            if name == "model":
+                if not args:
+                    raise RpcError(INVALID_PARAMS, "Usage: /model MODEL")
                 result = self._set_model(session, args)
                 self._announce_config(session)
-        elif name == "reason":
-            result = self._set_reasoning(session, args)
-        elif name == "compact":
-            session.context_compact_requested = True
-            result = "Compaction requested; it runs at the next turn."
-        else:
-            result = f"Unknown command: /{name}"
+            elif name == "provider":
+                if not args:
+                    raise RpcError(INVALID_PARAMS, "Usage: /provider NAME")
+                result = self._set_provider(session, args)
+                self._announce_config(session)
+            elif name == "reason":
+                result = self._set_reasoning(session, args)
+                self._announce_config(session)
+            elif name == "api":
+                result = self._set_api(session, args)
+                self._announce_config(session)
+            elif name == "yolo":
+                session.settings.yolo = not session.settings.yolo
+                result = "yolo: " + ("on" if session.settings.yolo else "off")
+            elif name == "strict":
+                provider = session.config.provider
+                provider.strict_tools = not provider.strict_tools
+                result = "strict_tools: " + ("on" if provider.strict_tools else "off")
+            elif name == "compact":
+                session.context_compact_requested = True
+                result = "Compaction requested; it runs at the next turn."
+            elif name == "status":
+                result = self._status_text(session)
+            else:
+                result = f"Unknown command: /{name}"
+        except RpcError as error:
+            result = error.message
         entry.bridge.message(result)
         return {"stopReason": "end_turn"}
 

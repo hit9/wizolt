@@ -70,7 +70,10 @@ structured frontend uses them the same way.
   wizolt uses its own configured servers rather than merging a second config model.
 - **Commands are ACP-native, not the CLI's.** The terminal command handlers need a `CommandLoop`
   (pickers, modals) that `ui/acp` must not import, so the server runs a small non-interactive set
-  (`/model`, `/reason`, `/compact`) itself, invoked as a `/name args` prompt. The pure provider-override
+  (`/model`, `/provider`, `/reason`, `/api`, `/yolo`, `/strict`, `/status`, `/compact`) itself, invoked
+  as a `/name args` prompt. Model, provider, reasoning and API are also `select` config options
+  (`session/set_config_option`), so the editor can offer dropdowns; a switch refreshes the whole option
+  group. The pure provider-override
   bookkeeping (`record_provider_override`, `realign_reasoning`) sank to `session/overrides.py` so both
   frontends record a runtime switch identically and a later resume restores it. `/compact` sets the
   existing manual-compaction flag (spent at the next request) rather than duplicating the CLI's

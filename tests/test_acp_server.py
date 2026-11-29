@@ -267,7 +267,16 @@ async def test_new_session_advertises_modes_model_and_commands(tmp_path, monkeyp
         model_option = result["configOptions"][0]
         assert model_option["id"] == "model" and model_option["type"] == "select"
         commands = updates(conn, "available_commands_update")
-        assert commands and {c["name"] for c in commands[0]["availableCommands"]} == {"model", "reason", "compact"}
+        assert commands and {c["name"] for c in commands[0]["availableCommands"]} == {
+            "model",
+            "provider",
+            "reason",
+            "api",
+            "yolo",
+            "strict",
+            "status",
+            "compact",
+        }
     finally:
         await server.close()
 
@@ -474,5 +483,33 @@ async def test_note_emits_plan_update(tmp_path, monkeypatch):
         entries = plans[-1]["entries"]
         assert entries[0] == {"content": "inspect", "status": "in_progress", "priority": "medium"}
         assert entries[1]["status"] == "pending"
+    finally:
+        await server.close()
+
+
+async def test_set_config_option_api_and_provider(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        result = await server.handle_request("session/set_config_option", {"sessionId": sid, "configId": "api", "value": "chat"})
+        assert server._sessions[sid].session.config.provider.api == "chat"
+        assert {"model", "provider", "reasoning", "api"} <= {o["id"] for o in result["configOptions"]}
+        with pytest.raises(Exception) as exc:
+            await server.handle_request("session/set_config_option", {"sessionId": sid, "configId": "provider", "value": "nope"})
+        assert exc.value.code == -32602
+    finally:
+        await server.close()
+
+
+async def test_slash_status_and_toggles(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/status"}]})
+        assert "model:" in "".join(u["content"]["text"] for u in updates(conn, "agent_message_chunk"))
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/yolo"}]})
+        assert server._sessions[sid].session.settings.yolo is True
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/strict"}]})
+        assert server._sessions[sid].session.config.provider.strict_tools is True
     finally:
         await server.close()

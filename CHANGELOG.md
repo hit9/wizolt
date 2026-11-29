@@ -10,6 +10,7 @@
 - Add an ACP wire-conformance test: the real `wizolt acp` subprocess is driven over stdio and every non-model response and notification is validated against the vendored official v1 JSON schema (`tests/fixtures/acp_schema_v1.json`). No new dependency — `jsonschema` is already required.
 - ACP steering: a `session/prompt` that arrives during an active turn is queued into the running turn (the terminal's typed-ahead path) instead of rejected; its response resolves when the turn ends.
 - ACP usage and plan updates: the editor receives `usage_update` (context tokens, from the same source as the status bar) at turn end and a `plan` checklist whenever a `Note` call completes. Read-only projections through the ACP bridge; terminal behavior is unchanged.
+- ACP selection and commands: model, provider, reasoning effort and API wire are now `select` config options (`session/set_config_option`), and the prompt command set grows to `/model`, `/provider`, `/reason`, `/api`, `/yolo`, `/strict`, `/status` and `/compact`. Picker-based terminal commands stay out.
 
 ## 0.79.3 - 2026-11-24
 

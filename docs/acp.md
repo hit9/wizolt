@@ -29,15 +29,16 @@ editor never needs the keys.
 - List saved sessions and resume one: the editor can load a past session (its history replays
   into the window) or resume it without replay, and close it when done.
 - Switch approval mode (Default asks before a mutating tool; YOLO auto-approves) and pick the
-  active model from the editor.
-- A few prompt commands: `/model NAME`, `/reason LEVEL`, and `/compact` (compacts at the next turn).
+  model, provider, reasoning effort and API wire from the editor.
+- Prompt commands: `/model`, `/provider`, `/reason`, `/api`, `/yolo`, `/strict`, `/status`, and
+  `/compact` (compacts at the next turn).
 - Image prompts: attach an image and wizolt sees it, stored as a session asset.
 - The editor shows your context usage and the agent's plan (from `Note`) as it works.
 
 ## What it does not do yet
 
-- Only `/model`, `/reason` and `/compact` work as prompt commands; other configuration stays in
-  the terminal or the config file.
+- The terminal's picker-based commands (`/agents`, `/sessions`, `/mcp`, `/theme`, …) are not
+  exposed; use the editor's selectors above or the terminal for those.
 - An `Ask` question becomes a form you answer in the editor when the editor supports elicitation;
   otherwise it is dismissed.
 - Approvals are allow-once or reject; there is no "always allow".
