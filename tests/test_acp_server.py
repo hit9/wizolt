@@ -8,7 +8,7 @@ import asyncio
 
 import pytest
 
-from wizolt.base import ToolCall
+from wizolt.base import ImageRouteNotice, ToolCall
 from wizolt.ui.acp.server import AcpServer
 from wizolt.ui.acp.transport import METHOD_NOT_FOUND
 
@@ -50,12 +50,22 @@ def updates(conn, kind=None):
     return [p["update"] for m, p in conn.notifications if m == "session/update" and (kind is None or p["update"].get("sessionUpdate") == kind)]
 
 
-async def make_server(tmp_path, monkeypatch, conn=None, yolo=False, elicitation=False):
+async def make_server(tmp_path, monkeypatch, conn=None, yolo=False, elicitation=False, notices=False, compaction=False):
     data = {"paths": {"data_dir": str(tmp_path / "data")}}
     monkeypatch.setattr("wizolt.agent.lifecycle.ConfigFile.load", lambda path=None: data)
     server = AcpServer(conn if conn is not None else FakeConnection(), yolo=yolo)
+    client_caps: dict = {}
     if elicitation:
-        await server.handle_request("initialize", {"clientCapabilities": {"elicitation": {}}})
+        client_caps["elicitation"] = {}
+    session_caps: dict = {}
+    if notices:
+        session_caps["notices"] = {}
+    if compaction:
+        session_caps["compaction"] = {}
+    if session_caps:
+        client_caps["session"] = session_caps
+    if client_caps:
+        await server.handle_request("initialize", {"clientCapabilities": client_caps})
     result = await server.handle_request("session/new", {"cwd": str(tmp_path)})
     return server, result["sessionId"]
 
@@ -275,6 +285,10 @@ async def test_new_session_advertises_modes_model_and_commands(tmp_path, monkeyp
             "yolo",
             "strict",
             "status",
+            "name",
+            "language",
+            "set",
+            "ps",
             "compact",
         }
     finally:
@@ -511,5 +525,81 @@ async def test_slash_status_and_toggles(tmp_path, monkeypatch):
         assert server._sessions[sid].session.settings.yolo is True
         await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/strict"}]})
         assert server._sessions[sid].session.config.provider.strict_tools is True
+    finally:
+        await server.close()
+
+
+async def test_name_command_sets_title_and_emits_info(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/name my-session"}]})
+        assert server._sessions[sid].session.name == "my-session"
+        info = updates(conn, "session_info_update")
+        assert info and info[-1]["title"] == "my-session"
+    finally:
+        await server.close()
+
+
+async def test_language_set_ps_commands(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/language zh"}]})
+        assert server._sessions[sid].session.settings.language == "zh"
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/set runtime.reactions off"}]})
+        assert server._sessions[sid].session.settings.reactions is False
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/ps"}]})
+        assert "No active jobs" in "".join(u["content"]["text"] for u in updates(conn, "agent_message_chunk"))
+    finally:
+        await server.close()
+
+
+async def test_allow_always_remembers_the_tool(tmp_path, monkeypatch):
+    conn = FakeConnection(outcome={"outcome": {"outcome": "selected", "optionId": "allow_always"}})
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        b1 = ToolCall("bash-1", "Bash", ["touch a"], payload={"command": "touch a"})
+        b2 = ToolCall("bash-2", "Bash", ["touch b"], payload={"command": "touch b"})
+        server._sessions[sid].agent.model = FakeModel([([b1], ""), ([b2], ""), ([], "done")])
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "run"}]})
+        perms = [m for m, _ in conn.requests if m == "session/request_permission"]
+        assert len(perms) == 1  # the second Bash skips the prompt via always-allow
+        assert [u["status"] for u in updates(conn, "tool_call_update") if u["toolCallId"] == "bash-2"][-1] == "completed"
+    finally:
+        await server.close()
+
+
+async def test_compaction_update_requires_capability(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn, compaction=True)
+    try:
+        bridge = server._sessions[sid].bridge
+        bridge._compaction_event(True, "")
+        bridge._compaction_event(False, "")
+        comps = updates(conn, "compaction_update")
+        assert [c["status"] for c in comps] == ["in_progress", "completed"]
+        assert comps[0]["compactionId"] == comps[1]["compactionId"]
+    finally:
+        await server.close()
+
+
+async def test_compaction_silent_without_capability(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        server._sessions[sid].bridge._compaction_event(True, "")
+        assert updates(conn, "compaction_update") == []
+    finally:
+        await server.close()
+
+
+async def test_notice_uses_capability(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn, notices=True)
+    try:
+        server._sessions[sid].bridge._image_notice(ImageRouteNotice(reason="text-only route"))
+        notices = updates(conn, "notice")
+        assert notices and notices[-1]["severity"] == "info"
     finally:
         await server.close()

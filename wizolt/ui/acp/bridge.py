@@ -9,11 +9,12 @@ the final answer arrives either streamed or as one chunk when the provider does 
 from __future__ import annotations
 
 import json
+import uuid
 from typing import TYPE_CHECKING
 
 from wizolt.agent.hooks import ToolEvent
 from wizolt.agent.prompts import LIVE_FOLLOWUP_PREFIX, split_reaction
-from wizolt.base import DISMISSED, ToolCall, ToolError
+from wizolt.base import DISMISSED, ImageRouteNotice, ToolCall, ToolError
 from wizolt.image import ImageInputs
 from wizolt.session import SessionSnapshotCodec
 from wizolt.session.types import PlanItem
@@ -41,11 +42,16 @@ _KINDS = {
 
 
 class AcpBridge:
-    def __init__(self, connection: Connection, session_id: str, agent: Agent, *, elicitation: bool = False):
+    def __init__(self, connection: Connection, session_id: str, agent: Agent, *, elicitation: bool = False, notices: bool = False, compaction: bool = False):
         self._connection = connection
         self._session_id = session_id
         self._agent = agent
         self._session = agent.session
+        self._notices = notices
+        self._compaction = compaction
+        self._compaction_id: str | None = None
+        # Tools the user chose "always allow" for; an ACP-scoped memory, never the terminal's.
+        self._always_allowed: set[str] = set()
         # Tool calls announced but not yet settled, so a cancelled turn can close every card it
         # left open instead of stranding a spinner in the editor.
         self._open: dict[str, None] = {}
@@ -54,6 +60,8 @@ class AcpBridge:
         hooks.on_stream = self._stream
         hooks.on_tool_event = self._tool_event
         hooks.permission_request = self._permission
+        hooks.on_image_route_notice = self._image_notice
+        hooks.on_compaction = self._compaction_event
         if elicitation:
             hooks.question_fn = self._question
         agent.output_fn = self._sink
@@ -230,7 +238,32 @@ class AcpBridge:
             args = [payload] if payload else []
         return ToolCall(id=str(raw.get("id") or ""), name=name, args=args, payload=payload if isinstance(payload, dict) else {})
 
+    def emit_info(self, *, title: str) -> None:
+        self._notify({"sessionUpdate": "session_info_update", "title": title})
+
+    def _image_notice(self, notice: ImageRouteNotice) -> None:
+        text = notice.reason + (f" (described by {notice.described_by})" if notice.described_by else "")
+        if self._notices:
+            self._notify({"sessionUpdate": "notice", "severity": "info", "title": "Image routing", "description": text})
+        else:
+            self._chunk("agent_message_chunk", text)
+
+    def _compaction_event(self, active: bool, error: str) -> None:
+        if not self._compaction:
+            return
+        if active:
+            self._compaction_id = uuid.uuid4().hex
+            self._notify({"sessionUpdate": "compaction_update", "compactionId": self._compaction_id, "status": "in_progress"})
+        elif self._compaction_id is not None:
+            update = {"sessionUpdate": "compaction_update", "compactionId": self._compaction_id, "status": "failed" if error else "completed"}
+            if error:
+                update["error"] = error
+            self._notify(update)
+            self._compaction_id = None
+
     async def _permission(self, call: ToolCall, _tool: Tool) -> tuple[bool, str]:
+        if call.name in self._always_allowed:
+            return True, ""
         result = await self._connection.request(
             "session/request_permission",
             {
@@ -238,12 +271,18 @@ class AcpBridge:
                 "toolCall": {"toolCallId": call.id},
                 "options": [
                     {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "allow_always", "name": "Always allow", "kind": "allow_always"},
                     {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
                 ],
             },
         )
         outcome = (result or {}).get("outcome", {})
-        if outcome.get("outcome") == "selected" and outcome.get("optionId") == "allow":
-            return True, ""
+        if outcome.get("outcome") == "selected":
+            option = outcome.get("optionId")
+            if option == "allow_always":
+                self._always_allowed.add(call.name)
+                return True, ""
+            if option == "allow":
+                return True, ""
         # A reject or a cancelled prompt is a plain refusal, never a default approve.
         return False, ""

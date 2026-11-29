@@ -23,17 +23,18 @@ editor never needs the keys.
 
 - One conversation per session, in the directory the editor opens.
 - Text prompts, streamed answers and reasoning, a card per tool call, and an approval prompt
-  before a mutating tool runs.
+  before a mutating tool runs. Approve once, or always-allow that tool for the session.
 - Cancel from the editor stops the turn.
 - Send a follow-up while it is working: the message joins the running turn instead of being rejected.
 - List saved sessions and resume one: the editor can load a past session (its history replays
   into the window) or resume it without replay, and close it when done.
 - Switch approval mode (Default asks before a mutating tool; YOLO auto-approves) and pick the
   model, provider, reasoning effort and API wire from the editor.
-- Prompt commands: `/model`, `/provider`, `/reason`, `/api`, `/yolo`, `/strict`, `/status`, and
-  `/compact` (compacts at the next turn).
+- Prompt commands: `/model`, `/provider`, `/reason`, `/api`, `/yolo`, `/strict`, `/status`,
+  `/name`, `/language`, `/set`, `/ps`, and `/compact` (compacts at the next turn).
 - Image prompts: attach an image and wizolt sees it, stored as a session asset.
-- The editor shows your context usage and the agent's plan (from `Note`) as it works.
+- The editor shows your context usage and the agent's plan (from `Note`) as it works, plus
+  compaction progress and image-routing notices when the editor supports them.
 
 ## What it does not do yet
 
@@ -41,7 +42,6 @@ editor never needs the keys.
   exposed; use the editor's selectors above or the terminal for those.
 - An `Ask` question becomes a form you answer in the editor when the editor supports elicitation;
   otherwise it is dismissed.
-- Approvals are allow-once or reject; there is no "always allow".
 - MCP servers come from your wizolt config. Servers the editor passes in are ignored.
 
 ## Safety

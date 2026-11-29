@@ -46,7 +46,7 @@ from wizolt.providers.schema import CatalogSyncError
 from wizolt.providers.sync import CATALOG_URL
 from wizolt.sdk import Line
 from wizolt.session import Session, SessionBusyError, SessionEntry, SessionLease, SessionSnapshotStore
-from wizolt.session.overrides import realign_reasoning, record_provider_override
+from wizolt.session.overrides import SET_CHOICES, SET_HANDLERS, apply_set_value, realign_reasoning, record_provider_override
 from wizolt.ui.cli import appearance
 from wizolt.ui.cli.agents import agents_command
 from wizolt.ui.cli.modals import (
@@ -73,33 +73,8 @@ if TYPE_CHECKING:
 # fmt: off
 
 
-SetHandler = tuple[str, str, Callable[[str], int | float | None] | None]
-
-# fmt: off
-SET_HANDLERS: dict[str, SetHandler] = {
-    "provider.temperature": ("provider", "temperature", lambda v: None if v == "off" else float(v)),
-    "provider.max_tokens": ("provider", "max_tokens", lambda v: max(0, int(v))),
-    "provider.max_context_tokens": ("provider", "max_context_tokens", lambda v: max(0, int(v))),
-    "provider.timeout": ("provider", "timeout", lambda v: max(1, int(v))),
-    "provider.response_timeout": ("provider", "response_timeout", lambda v: max(0, int(v))),
-    "provider.stream": ("provider", "stream", lambda v: v == "on"),
-    "runtime.max_agent_steps": ("settings", "max_steps", lambda v: max(1, int(v))),
-    "runtime.max_context_tokens": ("settings", "max_context_tokens", lambda v: max(1, int(v))),
-    "runtime.max_parallel_tools": ("settings", "max_parallel_tools", lambda v: max(1, int(v))),
-    "runtime.max_subagents": ("settings", "max_subagents", lambda v: RuntimeSettings.clean_max_subagents(int(v))),
-    "runtime.shell_timeout": ("settings", "shell_timeout", lambda v: max(1, int(v))),
-    "runtime.bash_wait_timeout": ("settings", "bash_wait_timeout", lambda v: max(0, int(v))),
-    "runtime.bash_output_tokens": ("settings", "bash_output_tokens", lambda v: RuntimeSettings.clean_bash_output_tokens(int(v))),
-    "runtime.attribution": ("settings", "attribution", lambda v: v == "on"),
-    "runtime.reactions": ("settings", "reactions", lambda v: v == "on"),
-}
 SET_KEYS = tuple(SET_HANDLERS)
 # Keys whose values are a closed set: rejected by /set when unknown, and offered whole as completions.
-SET_CHOICES: dict[str, tuple[str, ...]] = {
-    "provider.stream": ("on", "off"),
-    "runtime.attribution": ("on", "off"),
-    "runtime.reactions": ("on", "off"),
-}
 SET_VALUES: dict[str, tuple[str, ...]] = {
     "provider.temperature": ("off",),
     **SET_CHOICES,
@@ -962,26 +937,7 @@ def strict(loop: CommandLoop, args: str) -> str:
 
 
 def set_value(loop: CommandLoop, args: str) -> str:
-    key, _, value = args.partition(" ")
-    if not key or not value:
-        return "Usage: /set KEY VALUE"
-    handler = SET_HANDLERS.get(key)
-    if handler is None:
-        return "Unknown config key: " + key
-    target_name, attr, coerce = handler
-    choices = SET_CHOICES.get(key)
-    if choices is not None and value not in choices:
-        return "Invalid value for " + key
-    obj = loop.session.config.provider if target_name == "provider" else loop.session.settings
-    if key == "runtime.max_subagents" and loop.session.agent_parent:
-        return "Set runtime.max_subagents in the main agent; the limit applies to the whole group"
-    try:
-        if coerce is not None:
-            value = coerce(value)
-        setattr(obj, attr, value)
-    except (ConfigError, ValueError):
-        return "Invalid value for " + key
-    return "Set " + key
+    return apply_set_value(loop.session, args)
 
 
 MODEL_CONFIGURED_LABEL = "---- Configured models ----"

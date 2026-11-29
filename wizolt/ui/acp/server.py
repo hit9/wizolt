@@ -21,12 +21,12 @@ from typing import TYPE_CHECKING, Any
 
 from wizolt.agent.engine import Agent
 from wizolt.agent.lifecycle import close_agent_resources, create_session, load_session
-from wizolt.base import WizoltError, __version__, run_blocking
+from wizolt.base import ConfigError, WizoltError, __version__, run_blocking
 from wizolt.config import PROVIDER_API_CHOICES, Config, ConfigFile, RuntimeSettings
 from wizolt.image import IMAGE_MARKER, ImageRef, UserInput
 from wizolt.providers.sync import CatalogRuntime
 from wizolt.session import SessionBusyError, SessionSnapshotStore
-from wizolt.session.overrides import realign_reasoning, record_provider_override
+from wizolt.session.overrides import apply_set_value, realign_reasoning, record_provider_override
 from wizolt.ui.acp.bridge import AcpBridge
 from wizolt.ui.acp.transport import INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, Connection, RpcError
 
@@ -49,6 +49,10 @@ _COMMANDS = (
     {"name": "yolo", "description": "Toggle auto-approval of mutating tools"},
     {"name": "strict", "description": "Toggle strict tool calling"},
     {"name": "status", "description": "Show model, context usage and mode"},
+    {"name": "name", "description": "Show or set the session name", "input": {"hint": "name"}},
+    {"name": "language", "description": "Show or set the reply language", "input": {"hint": "language or auto"}},
+    {"name": "set", "description": "Set a runtime config key", "input": {"hint": "KEY VALUE"}},
+    {"name": "ps", "description": "List active background jobs"},
     {"name": "compact", "description": "Compact the conversation context at the next turn"},
 )
 
@@ -68,6 +72,8 @@ class AcpServer:
         self._config_path = config_path
         self._yolo = yolo
         self._elicitation = False
+        self._notices = False
+        self._compaction = False
         self._sessions: dict[str, _Entry] = {}
 
     async def serve(self) -> None:
@@ -111,6 +117,9 @@ class AcpServer:
     def _initialize(self, params: dict) -> dict:
         client = params.get("clientCapabilities") or {}
         self._elicitation = client.get("elicitation") is not None
+        session_caps = client.get("session") or {}
+        self._notices = session_caps.get("notices") is not None
+        self._compaction = session_caps.get("compaction") is not None
         return {
             "protocolVersion": PROTOCOL_VERSION,
             "agentCapabilities": {
@@ -132,7 +141,7 @@ class AcpServer:
             session.ensure_ownership()
             session.next_hints_available = False  # no chip UI over ACP; don't offer an invisible tool
             agent = Agent(session)
-            bridge = AcpBridge(self._connection, session.uid, agent, elicitation=self._elicitation)
+            bridge = AcpBridge(self._connection, session.uid, agent, elicitation=self._elicitation, notices=self._notices, compaction=self._compaction)
             if session.skills is not None:
                 await run_blocking(session.skills.reload)
             discovery = asyncio.ensure_future(self._discover_mcp(session))
@@ -157,7 +166,7 @@ class AcpServer:
         user_input = await self._prompt_input(entry.session, params.get("prompt") or [])
         text = str(user_input)
         if text.startswith("/"):
-            return self._run_command(entry, text)
+            return await self._run_command(entry, text)
         if entry.agent.turn_active:
             # Steering: a prompt that arrives mid-turn joins the running turn as a queued follow-up
             # (the terminal's typed-ahead path) rather than being rejected. Its response stays pending
@@ -272,7 +281,7 @@ class AcpServer:
         try:
             session.next_hints_available = False
             agent = Agent(session)
-            bridge = AcpBridge(self._connection, session.uid, agent, elicitation=self._elicitation)
+            bridge = AcpBridge(self._connection, session.uid, agent, elicitation=self._elicitation, notices=self._notices, compaction=self._compaction)
             discovery = asyncio.ensure_future(self._discover_mcp(session))
             await agent.start_session()
         except BaseException:
@@ -406,7 +415,23 @@ class AcpServer:
             ]
         )
 
-    def _run_command(self, entry: _Entry, text: str) -> dict:
+    def _set_language(self, session: Session, args: str) -> str:
+        if not args:
+            return "Reply language: " + session.settings.language
+        try:
+            language = RuntimeSettings.clean_language(args)
+        except ConfigError as error:
+            return str(error)
+        session.settings.language = language
+        return "Reply language reset to auto" if language == "auto" else "Reply language set: " + language
+
+    def _ps_text(self, session: Session) -> str:
+        running = session.running_jobs()
+        if not running:
+            return f"No active jobs ({len(session.jobs)} total)."
+        return "Active jobs:\n" + "\n".join(f"{job.id} {job.status} {job.elapsed():.1f}s {job.command[:80]}" for job in running)
+
+    async def _run_command(self, entry: _Entry, text: str) -> dict:
         name, _, args = text[1:].partition(" ")
         name, args = name.strip(), args.strip()
         session = entry.session
@@ -437,6 +462,19 @@ class AcpServer:
             elif name == "compact":
                 session.context_compact_requested = True
                 result = "Compaction requested; it runs at the next turn."
+            elif name == "name":
+                if not args:
+                    result = f"Session name: {session.name or '(unnamed)'}"
+                else:
+                    result = "Session named: " + session.rename(args)
+                    await session.save_snapshot()
+                    entry.bridge.emit_info(title=session.name)
+            elif name == "language":
+                result = self._set_language(session, args)
+            elif name == "set":
+                result = apply_set_value(session, args)
+            elif name == "ps":
+                result = self._ps_text(session)
             elif name == "status":
                 result = self._status_text(session)
             else:
