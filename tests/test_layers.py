@@ -45,6 +45,7 @@ LAYERS = {
     "wizolt.model.responses": 5,
     "wizolt.model.anthropic": 5,
     "wizolt.model.client": 5,
+    "wizolt.model.discovery": 5,
     "wizolt.model.resilience": 5,
     "wizolt.tools": 6,
     "wizolt.mcp": 6,

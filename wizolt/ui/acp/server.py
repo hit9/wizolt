@@ -24,6 +24,7 @@ from wizolt.agent.lifecycle import close_agent_resources, create_session, load_s
 from wizolt.base import ConfigError, WizoltError, __version__, run_blocking
 from wizolt.config import PROVIDER_API_CHOICES, Config, ConfigFile, RuntimeSettings
 from wizolt.image import IMAGE_MARKER, ImageRef, UserInput
+from wizolt.model.discovery import discover_models
 from wizolt.providers.sync import CatalogRuntime
 from wizolt.session import SessionBusyError, SessionSnapshotStore
 from wizolt.session.overrides import apply_set_value, realign_reasoning, record_provider_override
@@ -58,6 +59,7 @@ _COMMANDS = (
     {"name": "skills", "description": "List installed skills"},
     {"name": "config", "description": "Show the effective provider and runtime config"},
     {"name": "catalog", "description": "Show the active provider catalog status"},
+    {"name": "models", "description": "Discover the provider's remote models"},
     {"name": "compact", "description": "Compact the conversation context at the next turn"},
 )
 
@@ -499,6 +501,9 @@ class AcpServer:
                 result = config_report(session)
             elif name == "catalog":
                 result = catalog_status(session) if args in ("", "status") else "Catalog sync stays in the terminal"
+            elif name == "models":
+                discovered = await discover_models(session.policy, session.uid, session.config.provider)
+                result = "Discovered models:\n" + "\n".join(discovered) if discovered else "No remote models discovered (check the provider url/key)"
             elif name == "status":
                 result = self._status_text(session)
             else:

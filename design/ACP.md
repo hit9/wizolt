@@ -103,6 +103,9 @@ structured frontend uses them the same way.
   `ui/reports.py` (terminal-free); `markdown_table` sank to `ui/tables.py`. The terminal commands
   delegate to the same cores, so editor and terminal render identical text. Mutating actions (skill
   trust/reload, catalog sync) stay terminal-only.
+- **Remote discovery is on demand.** `/models` calls `model/discovery.py` (terminal-free, shared with
+  the terminal picker). The model config option lists configured models only, so session start makes
+  no network call; discovery is a deliberate command, best-effort and empty on any failure.
 - **History replay is structured, not terminal.** `session/load` streams the durable transcript
   back through `bridge.replay_history` — user/assistant chunks and tool cards paired with their
   stored results — reusing the same low-level helpers as `cli/resume.py` (image labels, reaction

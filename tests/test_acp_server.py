@@ -293,6 +293,7 @@ async def test_new_session_advertises_modes_model_and_commands(tmp_path, monkeyp
             "skills",
             "config",
             "catalog",
+            "models",
             "compact",
         }
     finally:
@@ -630,5 +631,15 @@ async def test_readonly_report_commands(tmp_path, monkeypatch):
         assert "provider.active:" in text
         assert "Skills" in text or "No skills installed" in text
         assert "catalog" in text
+    finally:
+        await server.close()
+
+
+async def test_models_command_without_provider_url(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/models"}]})
+        assert "No remote models discovered" in "".join(u["content"]["text"] for u in updates(conn, "agent_message_chunk"))
     finally:
         await server.close()
