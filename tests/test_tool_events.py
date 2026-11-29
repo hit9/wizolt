@@ -40,7 +40,7 @@ async def test_unknown_tool_reports_pending_then_failed(tmp_path):
 async def test_refusal_reports_refused_and_skips_the_rest(tmp_path):
     agent, events = _agent(tmp_path)
 
-    async def deny(call, tool):
+    async def deny(call, tool, remember):
         return False, ""
 
     agent.hooks.permission_request = deny

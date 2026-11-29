@@ -31,29 +31,26 @@ class PipeHarness:
         return json.loads(line)
 
     def eof(self):
-        os.close(self._in_w)
+        if self._in_w is not None:
+            os.close(self._in_w)
+            self._in_w = None
 
     async def close(self):
+        self.eof()
         await self.conn.close()
         self._read_transport.close()
-
-
-def _fdobj(fd):
-    # asyncio's pipe transports only need fileno(); they own and close the fd themselves. A stub
-    # avoids a FileIO wrapper whose finalizer would close the descriptor a second time.
-    return SimpleNamespace(fileno=lambda: fd, close=lambda: None)
 
 
 async def make_harness(monkeypatch, on_request, on_notification):
     in_r, in_w = os.pipe()
     out_r, out_w = os.pipe()
-    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=_fdobj(in_r)))
-    monkeypatch.setattr(sys, "stdout", SimpleNamespace(buffer=_fdobj(out_w)))
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=os.fdopen(in_r, "rb", buffering=0)))
+    monkeypatch.setattr(sys, "stdout", SimpleNamespace(buffer=os.fdopen(out_w, "wb", buffering=0)))
     conn = Connection(on_request, on_notification)
     await conn.start()
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader()
-    read_transport, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), _fdobj(out_r))
+    read_transport, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), os.fdopen(out_r, "rb", buffering=0))
     return PipeHarness(conn, in_w, reader, read_transport)
 
 
@@ -146,4 +143,26 @@ async def test_eof_ends_serve(monkeypatch):
         harness.eof()
         await asyncio.wait_for(serving, 3)
     finally:
+        await harness.close()
+
+
+async def test_large_frame_and_oversize_recovery(monkeypatch):
+    from wizolt.ui.acp import transport
+
+    monkeypatch.setattr(transport, "MAX_FRAME_BYTES", 128 * 1024)
+
+    async def size(method, params):
+        return len(params["text"])
+
+    harness = await make_harness(monkeypatch, size, lambda *_: None)
+    try:
+        for request_id, length in enumerate((100_000, 400_000, 1)):
+            await asyncio.to_thread(harness.feed, {"jsonrpc": "2.0", "id": request_id, "method": "size", "params": {"text": "x" * length}})
+            response = await harness.read()
+            if length > transport.MAX_FRAME_BYTES:
+                assert response["error"]["code"] == transport.INVALID_REQUEST
+            else:
+                assert response["result"] == length
+    finally:
+        harness.eof()
         await harness.close()

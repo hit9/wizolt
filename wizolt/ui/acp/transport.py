@@ -21,6 +21,8 @@ METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
 REQUEST_CANCELLED = -32800
+# Includes base64 expansion of a 20 MB image and room for surrounding prompt blocks.
+MAX_FRAME_BYTES = 32 * 1024 * 1024
 
 
 class RpcError(Exception):
@@ -59,14 +61,15 @@ class Connection:
         self._tasks: set[asyncio.Task] = set()
         self._next_id = 0
         self._reader: asyncio.StreamReader | None = None
+        self._read_pipe: asyncio.ReadTransport | None = None
         self._write: asyncio.WriteTransport | None = None
         self._reader_task: asyncio.Task | None = None
         self._writer_task: asyncio.Task | None = None
 
     async def start(self) -> None:
         loop = asyncio.get_running_loop()
-        reader = asyncio.StreamReader()
-        await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
+        reader = asyncio.StreamReader(limit=MAX_FRAME_BYTES)
+        self._read_pipe, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
         self._reader = reader
         write_transport, _ = await loop.connect_write_pipe(_WriteProtocol, sys.stdout.buffer)
         self._write = write_transport
@@ -111,6 +114,8 @@ class Connection:
             if not future.done():
                 future.cancel()
         self._pending.clear()
+        if self._read_pipe is not None:
+            self._read_pipe.close()
         if self._write is not None:
             self._write.close()
 
@@ -118,39 +123,59 @@ class Connection:
         assert self._write is not None
         while True:
             frame = await self._out.get()
-            data = json.dumps(frame, ensure_ascii=False) + "\n"
+            data = json.dumps(frame, ensure_ascii=True) + "\n"
             self._write.write(data.encode("utf-8"))
 
     async def _read_loop(self) -> None:
         assert self._reader is not None
         while True:
-            line = await self._reader.readline()
-            if not line:
-                return  # EOF: the peer closed the connection
+            try:
+                line = await self._reader.readuntil(b"\n")
+            except asyncio.LimitOverrunError as error:
+                # Discard exactly one oversized frame. Its tail is never a new request.
+                while True:
+                    await self._reader.readexactly(error.consumed)
+                    try:
+                        await self._reader.readuntil(b"\n")
+                        break
+                    except asyncio.LimitOverrunError as overrun:
+                        error = overrun
+                    except asyncio.IncompleteReadError:
+                        return
+                self._send_error(None, INVALID_REQUEST, "Frame too large")
+                continue
+            except asyncio.IncompleteReadError:
+                return
             line = line.strip()
             if not line:
                 continue
             try:
                 frame = json.loads(line)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 self._send_error(None, PARSE_ERROR, "Parse error")
                 continue
-            if not isinstance(frame, dict):
+            if not isinstance(frame, dict) or frame.get("jsonrpc") != "2.0":
                 self._send_error(None, INVALID_REQUEST, "Invalid Request")
                 continue
             if "method" in frame:
-                method = str(frame["method"])
-                params = frame.get("params") or {}
+                method = frame["method"]
+                if not isinstance(method, str):
+                    self._send_error(None, INVALID_REQUEST, "Invalid method")
+                    continue
+                params = frame.get("params", {})
                 if not isinstance(params, dict):
-                    self._send_error(frame.get("id"), INVALID_PARAMS, "Invalid params")
+                    if "id" in frame:
+                        self._send_error(frame["id"], INVALID_PARAMS, "Invalid params")
                     continue
                 if "id" in frame:
                     task = asyncio.ensure_future(self._handle_request(frame["id"], method, params))
                     self._tasks.add(task)
                     task.add_done_callback(self._tasks.discard)
+                    # Start requests in wire order before dispatching a buffered cancel.
+                    await asyncio.sleep(0)
                 else:
                     self._on_notification(method, params)
-            elif "id" in frame:
+            elif type(frame.get("id")) is int:
                 self._resolve(frame)
 
     def _resolve(self, frame: dict) -> None:
@@ -158,7 +183,7 @@ class Connection:
         if future is None or future.done():
             return
         if "error" in frame:
-            error = frame["error"] or {}
+            error = frame["error"] if isinstance(frame["error"], dict) else {}
             future.set_exception(RpcError(error.get("code", INTERNAL_ERROR), error.get("message", "error"), error.get("data")))
         else:
             future.set_result(frame.get("result"))

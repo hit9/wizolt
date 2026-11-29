@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix ACP steering responses and late follow-ups over stdio, accept image-sized frames, and keep embedded resources from invoking prompt commands.
+- Honor per-call approval requirements, negotiate form and subagent support, and deliver non-streamed child answers. Shared configuration reports show header names without exposing their values.
+- Share ACP session startup and shutdown across new and restored sessions. Session deletion now takes the family lease and removes child logs, history and attachments. Persist editor model switches and manual compaction requests for saved sessions.
+
 - Add an Agent Client Protocol frontend: `wizolt acp` runs wizolt as an ACP agent over stdio, so editors such as Zed, T3 Code, JetBrains and Neovim can drive it. This first revision covers baseline chat with streamed answers and reasoning, a structured card per tool call, allow-once/reject approval in the editor, and cancel; client file-system and terminal delegation are not yet advertised. See [Editor integration](https://wizolt.readthedocs.io/acp.html).
 - Add two protocol-neutral embedding seams to `UiHooks`: `on_tool_event` (a structured tool-call lifecycle) and `permission_request` (structured approval). Both default to `None`, so the terminal CLI is unchanged.
 - ACP session management: `session/list`, `session/load` (replays the saved transcript into the editor as structured updates), `session/resume` (restores context without replay) and `session/close`, backed by the snapshot store and its writable lease.

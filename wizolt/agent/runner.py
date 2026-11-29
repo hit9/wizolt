@@ -1062,10 +1062,10 @@ class ToolRunner:
             # Keep proof of delivery with the matching message, never with rendered text or
             # the Session yet: cancellation can still discard this whole tool batch.
             self._result_receipts[call.id] = result_receipts(model_text)
+        body = self.context.bound_output(model_text, path=artifact_path, budget=self.output_budget(call)) if bound else model_text
         phase: ToolPhase = ("refused" if "user refused" in model_text else "failed") if failed else "completed"
-        event_output = self.context.bound_output(model_text, path=artifact_path, budget=self.output_budget(call)) if bound else model_text
-        self.tool_event(call, phase, event_output, elapsed)
-        return self.tool_message(call, key, model_text, status="failed" if failed else "ok", display=d.display, bound=bound, artifact_path=artifact_path)
+        self.tool_event(call, phase, body, elapsed)
+        return self.tool_message(call, key, body, status="failed" if failed else "ok", display=d.display, bound=False)
 
     async def presented_display(
         self,
@@ -1181,7 +1181,8 @@ class ToolRunner:
         if permission.permission == "allow" and not force_prompt and not tool.always_confirms():
             return True, ""
         if self.hooks.permission_request is not None:
-            return await self.await_user(self.hooks.permission_request(call, tool))
+            remember = not (force_prompt or tool.always_confirms() or permission.failures)
+            return await self.await_user(self.hooks.permission_request(call, tool, remember))
         # Decided before the brief is drawn: the brief needs the actions either way -- live in the
         # form, or spelled out in the typed legend when there is no form to show them.
         actions = toolblocks.approval_actions(tool)

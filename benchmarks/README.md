@@ -9,6 +9,23 @@ document any retained cost. Update `baselines/` and this README's reference befo
 never accept a regression merely by replacing the baseline. If the environment or workload changed,
 remeasure the previous reference revision too so the comparison remains meaningful.
 
+## ACP branch review
+
+The Linux ARM64 / CPython 3.14.7 suite measured local master at `bdbaa6bd`, the reviewed ACP
+working tree and master again, with five samples per run. All 12 output digests matched.
+Median first-frame times in that order were 159.8, 168.3 and 174.8 ms. These probes exercise
+the terminal and shared engine. They do not measure editor latency.
+[Master](results/linux-arm64-py314-acp-review-master.json) ·
+[Reviewed tree](results/linux-arm64-py314-acp-review.json) ·
+[Master repeat](results/linux-arm64-py314-acp-review-master-repeat.json)
+
+Twenty reads with command hooks took 38.2, 49.0 and 39.1 ms in the full runs. We repeated the
+four hook workloads from `optimization.py` alone, in review/master/master/review order with
+seven samples per run. Across the 14 samples per revision, the median for those reads was
+37.13 ms on master and 36.63 ms on the branch. Ten turns with hooks measured 47.49 and
+47.45 ms. Ten turns without hooks measured 28.67 and 29.93 ms. The larger full-suite hook
+difference did not repeat. [Isolated samples](results/linux-arm64-py314-acp-review-hooks.json)
+
 ## 0.79.3 release reference
 
 The [merged reference](baselines/linux-arm64-py314-0.79.3.json) at `08f5439a` uses the same

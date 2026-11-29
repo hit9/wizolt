@@ -340,14 +340,34 @@ class SessionSnapshotStore:
 
     @classmethod
     def delete_session(cls, data_dir: str, uid: str) -> bool:
-        """Delete a stored session's log and listing sidecar. False when no such session exists."""
-        for entry in cls.list_sessions(data_dir, all_projects=True):
-            if entry.uid == uid:
-                for path in (entry.path, cls.meta_path(data_dir, entry.cwd, uid)):
-                    with contextlib.suppress(OSError):
-                        os.unlink(path)
-                return True
-        return False
+        """Remove a root and its child snapshots under the same lease used by writable resume."""
+        if not uid or os.path.basename(uid) != uid or subagent_root_uid(uid) != uid:
+            return False
+        path = cls.find_session_path(data_dir, uid)
+        if not path:
+            return False
+        directory = os.path.dirname(path)
+        with contextlib.closing(SessionLease.acquire(data_dir, path)):
+            if not os.path.isfile(path):
+                return False
+            # Remove the root last so a partial deletion can be retried by its public ID.
+            for name in os.listdir(directory):
+                child = name.removesuffix(".jsonl")
+                if name.endswith(".jsonl") and child != uid and subagent_root_uid(child) == uid:
+                    cls._remove_snapshot(directory, child)
+            cls._remove_snapshot(directory, uid)
+        # latest_uid already falls back to the newest surviving log for a stale pointer.
+        cls.prune_empty(directory)
+        return True
+
+    @classmethod
+    def _remove_snapshot(cls, directory: str, uid: str) -> None:
+        with contextlib.suppress(FileNotFoundError):
+            shutil.rmtree(os.path.join(directory, uid + ".assets"))
+        for suffix in (cls.META_SUFFIX, ".history"):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(os.path.join(directory, uid + suffix))
+        os.unlink(os.path.join(directory, uid + ".jsonl"))
 
     @classmethod
     def list_sessions(cls, data_dir: str, cwd: str = "", *, all_projects: bool = False) -> list[SessionEntry]:
@@ -467,13 +487,7 @@ class SessionSnapshotStore:
                                 expired = parent_expired
                             if not expired:
                                 continue
-                            os.unlink(entry.path)
-                            shutil.rmtree(os.path.join(directory, uid + ".assets"), ignore_errors=True)
-                            # The sidecar describes a log that no longer exists; it expires with it.
-                            with contextlib.suppress(OSError):
-                                os.unlink(os.path.join(directory, uid + cls.META_SUFFIX))
-                            with contextlib.suppress(OSError):
-                                os.unlink(os.path.join(directory, uid + ".history"))
+                            cls._remove_snapshot(directory, uid)
                             removed += 1
                             stale_latest = stale_latest or cls.read_latest(directory) == uid
                         except OSError:

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 from wizolt.agent.hooks import ToolEvent
 from wizolt.agent.prompts import LIVE_FOLLOWUP_PREFIX, split_reaction
 from wizolt.base import DISMISSED, ImageRouteNotice, ToolCall, ToolError
-from wizolt.image import ImageInputs
+from wizolt.image import ImageInputs, UserInput
 from wizolt.session import SessionSnapshotCodec
 from wizolt.session.types import PlanItem
 from wizolt.tools import TOOL_REGISTRY, AskSpec, tool_payload, tooloutput
@@ -62,16 +62,21 @@ class AcpBridge:
         hooks.permission_request = self._permission
         hooks.on_image_route_notice = self._image_notice
         hooks.on_compaction = self._compaction_event
-        if elicitation:
-            hooks.question_fn = self._question
+        self._elicitation = elicitation
+        hooks.question_fn = self._question
         agent.output_fn = self._sink
         agent.final_output_fn = self._sink
         agent.tools.output_fn = self._sink
         agent.tools.input_fn = self._input
 
-    def begin_turn(self) -> None:
+    async def run_turn(self, user_input: UserInput) -> None:
         self._saw_output = False
         self._open.clear()
+        answer = ""
+        try:
+            answer = await self._agent.run(user_input)
+        finally:
+            self.finish_turn(answer)
 
     def finish_turn(self, answer: str) -> None:
         """Close any card the turn left open (cancellation settles calls into history without a
@@ -92,12 +97,13 @@ class AcpBridge:
         """The textual log has no reader here; the structured events carry the turn."""
 
     async def _input(self, _prompt: str = "") -> None:
-        # No line input exists over ACP. Approvals use the permission seam; an Ask free-text
-        # page reads None as a dismissal, which is the honest answer this client can give.
+        # No tool can read from the protocol stream as interactive line input.
         return None
 
     async def _question(self, specs: list[AskSpec]) -> list[str]:
         """Ask the editor's elicitation form; a decline or cancel is a dismissal, like the CLI."""
+        if not self._elicitation:
+            return [DISMISSED] * len(specs)
         properties: dict = {}
         for index, spec in enumerate(specs):
             field: dict = {"type": "string", "title": spec.question}
@@ -261,25 +267,21 @@ class AcpBridge:
             self._notify(update)
             self._compaction_id = None
 
-    async def _permission(self, call: ToolCall, _tool: Tool) -> tuple[bool, str]:
-        if call.name in self._always_allowed:
+    async def _permission(self, call: ToolCall, tool: Tool, remember: bool) -> tuple[bool, str]:
+        if remember and call.name in self._always_allowed:
             return True, ""
-        result = await self._connection.request(
-            "session/request_permission",
-            {
-                "sessionId": self._session_id,
-                "toolCall": {"toolCallId": call.id},
-                "options": [
-                    {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
-                    {"optionId": "allow_always", "name": "Always allow", "kind": "allow_always"},
-                    {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
-                ],
-            },
-        )
+        options = [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
+        if remember:
+            options.append({"optionId": "allow_always", "name": "Always allow", "kind": "allow_always"})
+        options.append({"optionId": "reject", "name": "Reject", "kind": "reject_once"})
+        card: dict = {"toolCallId": call.id}
+        if view := tool.approval_view():
+            card["content"] = [{"type": "content", "content": {"type": "text", "text": view.text}}]
+        result = await self._connection.request("session/request_permission", {"sessionId": self._session_id, "toolCall": card, "options": options})
         outcome = (result or {}).get("outcome", {})
         if outcome.get("outcome") == "selected":
             option = outcome.get("optionId")
-            if option == "allow_always":
+            if remember and option == "allow_always":
                 self._always_allowed.add(call.name)
                 return True, ""
             if option == "allow":

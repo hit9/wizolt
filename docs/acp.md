@@ -23,9 +23,11 @@ editor never needs the keys.
 
 - One conversation per session, in the directory the editor opens.
 - Text prompts, streamed answers and reasoning, a card per tool call, and an approval prompt
-  before a mutating tool runs. Approve once, or always-allow that tool for the session.
+  before a mutating tool runs. Choose **Always allow** to remember an approval for this tool in the current session.
+  Calls that require individual approval, including spawning or archiving an agent, ask each time.
 - Cancel from the editor stops the turn.
-- Send a follow-up while it is working: the message joins the running turn instead of being rejected.
+- Send a follow-up while it is working. If the final model request has already started, wizolt
+  runs the follow-up in a new turn.
 - List saved sessions and resume one: the editor can load a past session (its history replays
   into the window) or resume it without replay, and close it when done.
 - Switch approval mode (Default asks before a mutating tool; YOLO auto-approves) and pick the
@@ -36,8 +38,11 @@ editor never needs the keys.
 - Image prompts: attach an image and wizolt sees it, stored as a session asset.
 - The editor shows your context usage and the agent's plan (from `Note`) as it works, plus
   compaction progress and image-routing notices when the editor supports them.
-- Subagents the agent spawns appear as child sessions, each with its own live tool cards and answer.
-- Delete a saved session from the editor (an open session must be closed first).
+- Editors that support subagents show each child session with its own tool cards, approvals and
+  answers. In other editors, children run in the background and tools that need a new approval
+  are unavailable to them.
+- Delete a saved conversation along with its child sessions, history and attachments. Close the
+  session in every editor and terminal first.
 - Attach embedded context to a prompt: text or image resources, and resource links.
 
 ## What it does not do yet

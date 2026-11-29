@@ -9,6 +9,7 @@ import asyncio
 import pytest
 
 from wizolt.base import ImageRouteNotice, ToolCall
+from wizolt.shellhooks import HookCommand, ShellHooks
 from wizolt.ui.acp.server import AcpServer
 from wizolt.ui.acp.transport import METHOD_NOT_FOUND, RpcError
 
@@ -50,13 +51,15 @@ def updates(conn, kind=None):
     return [p["update"] for m, p in conn.notifications if m == "session/update" and (kind is None or p["update"].get("sessionUpdate") == kind)]
 
 
-async def make_server(tmp_path, monkeypatch, conn=None, yolo=False, elicitation=False, notices=False, compaction=False):
+async def make_server(tmp_path, monkeypatch, conn=None, yolo=False, elicitation=False, notices=False, compaction=False, subagents=False):
     data = {"paths": {"data_dir": str(tmp_path / "data")}}
     monkeypatch.setattr("wizolt.agent.lifecycle.ConfigFile.load", lambda path=None: data)
     server = AcpServer(conn if conn is not None else FakeConnection(), yolo=yolo)
     client_caps: dict = {}
     if elicitation:
-        client_caps["elicitation"] = {}
+        client_caps["elicitation"] = {"form": {}}
+    if subagents:
+        client_caps["subagents"] = {}
     session_caps: dict = {}
     if notices:
         session_caps["notices"] = {}
@@ -250,6 +253,10 @@ async def test_session_resume_restores_without_replay(tmp_path, monkeypatch):
         assert sid in server._sessions
         assert updates(conn, "user_message_chunk") == []
         assert updates(conn, "agent_message_chunk") == []
+        await server.handle_request("session/set_config_option", {"sessionId": sid, "configId": "model", "value": "persisted-model"})
+        await server.handle_request("session/close", {"sessionId": sid})
+        await server.handle_request("session/resume", {"sessionId": sid, "cwd": str(tmp_path)})
+        assert server._sessions[sid].session.config.provider.model == "persisted-model"
     finally:
         await server.close()
 
@@ -528,6 +535,7 @@ async def test_slash_status_and_toggles(tmp_path, monkeypatch):
         assert "model:" in "".join(u["content"]["text"] for u in updates(conn, "agent_message_chunk"))
         await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/yolo"}]})
         assert server._sessions[sid].session.settings.yolo is True
+        assert updates(conn, "current_mode_update")[-1]["currentModeId"] == "yolo"
         await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/strict"}]})
         assert server._sessions[sid].session.config.provider.strict_tools is True
     finally:
@@ -571,6 +579,16 @@ async def test_allow_always_remembers_the_tool(tmp_path, monkeypatch):
         perms = [m for m, _ in conn.requests if m == "session/request_permission"]
         assert len(perms) == 1  # the second Bash skips the prompt via always-allow
         assert [u["status"] for u in updates(conn, "tool_call_update") if u["toolCallId"] == "bash-2"][-1] == "completed"
+        session = server._sessions[sid].session
+        hook = {"command": """echo '{"hookSpecificOutput":{"permissionDecision":"ask"}}'"""}
+        session.shell_hooks = ShellHooks(HookCommand.parse_table({"PreToolUse": [{"matcher": "Bash", "hooks": [hook]}]}), session.cwd)
+        forced = ToolCall("bash-3", "Bash", ["touch c"], payload={"command": "touch c"})
+        server._sessions[sid].agent.model = FakeModel([([forced], ""), ([], "done")])
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "run again"}]})
+        requests = [params for method, params in conn.requests if method == "session/request_permission"]
+        assert len(requests) == 2
+        assert {option["kind"] for option in requests[-1]["options"]} == {"allow_once", "reject_once"}
+        assert not (tmp_path / "c").exists()
     finally:
         await server.close()
 
@@ -625,9 +643,11 @@ async def test_readonly_report_commands(tmp_path, monkeypatch):
     conn = FakeConnection()
     server, sid = await make_server(tmp_path, monkeypatch, conn)
     try:
+        server._sessions[sid].session.config.provider.headers = {"X-Custom-Credential": "private-value"}
         for command in ("/config", "/skills", "/catalog"):
             await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": command}]})
         text = "".join(u["content"]["text"] for u in updates(conn, "agent_message_chunk"))
+        assert "X-Custom-Credential" in text and "private-value" not in text
         assert "provider.active:" in text
         assert "Skills" in text or "No skills installed" in text
         assert "catalog" in text
@@ -645,9 +665,10 @@ async def test_models_command_without_provider_url(tmp_path, monkeypatch):
         await server.close()
 
 
-async def test_subagent_spawn_announces_child(tmp_path, monkeypatch):
+@pytest.mark.parametrize("exposed", [True, False])
+async def test_subagent_spawn_announces_child(tmp_path, monkeypatch, exposed):
     conn = FakeConnection()
-    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    server, sid = await make_server(tmp_path, monkeypatch, conn, subagents=exposed)
 
     async def fake_request(self, messages, tools=None, *, reason="normal"):
         return {"role": "assistant", "content": "child done"}, [], "child done"
@@ -659,6 +680,16 @@ async def test_subagent_spawn_announces_child(tmp_path, monkeypatch):
         server._sessions[sid].agent.model = FakeModel([([spawn], ""), ([], "parent done")])
         await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "go"}]})
         subs = updates(conn, "subagent_update")
+        perm = next(params for method, params in conn.requests if method == "session/request_permission")
+        assert {option["kind"] for option in perm["options"]} == {"allow_once", "reject_once"}
+        group = server._sessions[sid].session.subagents
+        child = next(entry for uid, entry in group.entries.items() if uid != sid)
+        await group.wait([child.agent.session.uid])
+        child_updates = [p for _, p in conn.notifications if p["sessionId"] == child.agent.session.uid]
+        if not exposed:
+            assert not subs and not child_updates
+            return
+        assert any(p["update"].get("content", {}).get("text") == "child done" for p in child_updates)
         assert subs and subs[0]["sessionId"] != sid
         assert subs[0]["title"] == "worker"
     finally:
@@ -679,10 +710,22 @@ async def test_delete_session(tmp_path, monkeypatch):
     try:
         server._sessions[sid].agent.model = FakeModel([([], "done")])
         await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "hi"}]})
+        other = AcpServer(FakeConnection())
+        with pytest.raises(RpcError) as busy:
+            await other.handle_request("session/delete", {"sessionId": sid})
+        assert busy.value.code == -32600
+        log = next((tmp_path / "data").rglob(sid + ".jsonl"))
+        family = [log.with_suffix(".history"), log.with_name(sid + ".a123456789abc.jsonl")]
+        for path in family:
+            path.touch()
+        assets = log.with_suffix(".assets")
+        assets.mkdir(exist_ok=True)
+        (assets / "attachment").touch()
         with pytest.raises(RpcError):  # an open session cannot be deleted
             await server.handle_request("session/delete", {"sessionId": sid})
         await server.handle_request("session/close", {"sessionId": sid})
         assert await server.handle_request("session/delete", {"sessionId": sid}) == {}
+        assert not any(path.exists() for path in [log, assets, *family])
         listing = await server.handle_request("session/list", {})
         assert all(s["sessionId"] != sid for s in listing["sessions"])
         with pytest.raises(RpcError):  # already gone
@@ -704,5 +747,57 @@ async def test_resource_and_link_prompts(tmp_path, monkeypatch):
         ]
         result = await server.handle_request("session/prompt", {"sessionId": sid, "prompt": blocks})
         assert result["stopReason"] == "end_turn"
+    finally:
+        await server.close()
+
+
+async def test_embedded_resource_cannot_invoke_a_command(tmp_path, monkeypatch):
+    server, sid = await make_server(tmp_path, monkeypatch)
+    try:
+        entry = server._sessions[sid]
+        entry.agent.model = FakeModel([([], "ok")])
+        await server.handle_request(
+            "session/prompt", {"sessionId": sid, "prompt": [{"type": "resource", "resource": {"uri": "file:///sample", "text": "/yolo"}}]}
+        )
+        assert entry.agent.model.calls == 1
+        assert not entry.session.settings.yolo
+    finally:
+        await server.close()
+
+
+async def test_url_only_elicitation_dismisses_ask(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, _ = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        await server.handle_request("initialize", {"clientCapabilities": {"elicitation": {"url": {}}}})
+        sid = (await server.handle_request("session/new", {"cwd": str(tmp_path)}))["sessionId"]
+        questions = [{"question": "Which?"}]
+        ask = ToolCall("ask", "Ask", [{"questions": questions}], payload={"questions": questions})
+        entry = server._sessions[sid]
+        entry.agent.model = FakeModel([([ask], ""), ([], "done")])
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "go"}]})
+        assert not conn.requests
+        assert any("dismissed the question" in str(m.get("content")) for m in entry.session.messages)
+    finally:
+        await server.close()
+
+
+async def test_cancel_while_image_is_being_admitted(tmp_path, monkeypatch):
+    server, sid = await make_server(tmp_path, monkeypatch)
+    started = asyncio.Event()
+
+    async def wait_for_asset(*args):
+        started.set()
+        await asyncio.Event().wait()
+
+    entry = server._sessions[sid]
+    entry.agent.model = FakeModel([([], "unreachable")])
+    monkeypatch.setattr(entry.session.images, "load", wait_for_asset)
+    try:
+        pending = asyncio.create_task(server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "image", "data": _PNG_1X1}]}))
+        await asyncio.wait_for(started.wait(), 2)
+        server.handle_notification("session/cancel", {"sessionId": sid})
+        assert await asyncio.wait_for(pending, 2) == {"stopReason": "cancelled"}
+        assert entry.agent.model.calls == 0
     finally:
         await server.close()

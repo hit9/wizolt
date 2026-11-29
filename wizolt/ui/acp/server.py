@@ -15,7 +15,8 @@ import base64
 import contextlib
 import os
 import tempfile
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -23,7 +24,7 @@ from wizolt.agent.engine import Agent
 from wizolt.agent.lifecycle import close_agent_resources, create_session, load_session
 from wizolt.base import ConfigError, WizoltError, __version__, run_blocking
 from wizolt.config import PROVIDER_API_CHOICES, Config, ConfigFile, RuntimeSettings
-from wizolt.image import IMAGE_MARKER, ImageRef, UserInput
+from wizolt.image import IMAGE_MARKER, MAX_IMAGE_BYTES, ImageRef, UserInput
 from wizolt.model.discovery import discover_models
 from wizolt.providers.sync import CatalogRuntime
 from wizolt.session import SessionBusyError, SessionSnapshotStore
@@ -72,7 +73,8 @@ class _Entry:
     bridge: AcpBridge
     discovery: asyncio.Task | None = None
     turn: asyncio.Task | None = None
-    subagents: AcpSubagents | None = None
+    prompts: set[asyncio.Task] = field(default_factory=set)
+    config_writes: set[asyncio.Task] = field(default_factory=set)
 
 
 class AcpSubagents:
@@ -81,9 +83,10 @@ class AcpSubagents:
     existing ``on_created``/``on_changed``/``on_archived``/``driver`` callbacks -- the terminal wires
     the same seams, so the subagent core is unchanged."""
 
-    def __init__(self, connection: Connection, group: Subagents):
+    def __init__(self, connection: Connection, group: Subagents, bridge_factory: Callable[[Agent], AcpBridge]):
         self._connection = connection
         self._group = group
+        self._bridge_factory = bridge_factory
         self._bridges: dict[str, AcpBridge] = {}
         group.on_created = self._attach
         group.on_changed = self._changed
@@ -92,7 +95,7 @@ class AcpSubagents:
 
     async def _attach(self, agent: Agent) -> None:
         session = agent.session
-        self._bridges[session.uid] = AcpBridge(self._connection, session.uid, agent)
+        self._bridges[session.uid] = self._bridge_factory(agent)
         entry = self._group.entry(session.uid)
         self._announce(entry.parent, {"sessionUpdate": "subagent_update", "sessionId": session.uid, "title": session.agent_name, "cwd": session.cwd})
 
@@ -105,7 +108,7 @@ class AcpSubagents:
         self._bridges.pop(uid, None)
 
     async def _drive(self, agent: Agent, queued: QueuedInput) -> None:
-        await agent.run(queued.user_input())
+        await self._bridges[agent.session.uid].run_turn(queued.user_input())
 
     def _announce(self, parent: str, update: dict) -> None:
         self._connection.send_notification("session/update", {"sessionId": parent, "update": update})
@@ -116,10 +119,12 @@ class AcpServer:
         self._connection = connection
         self._config_path = config_path
         self._yolo = yolo
+        self._subagents = False
         self._elicitation = False
         self._notices = False
         self._compaction = False
         self._sessions: dict[str, _Entry] = {}
+        self._closing: set[asyncio.Task] = set()
 
     async def serve(self) -> None:
         """Own the connection lifecycle: wire stdio, serve until the peer closes, then shut down."""
@@ -151,19 +156,23 @@ class AcpServer:
         if method == "session/set_mode":
             return self._session_set_mode(params)
         if method == "session/set_config_option":
-            return self._session_set_config_option(params)
+            return await self._session_set_config_option(params)
         raise RpcError(METHOD_NOT_FOUND, f"Method not found: {method}")
 
     def handle_notification(self, method: str, params: dict) -> None:
         if method == "session/cancel":
             entry = self._sessions.get(str(params.get("sessionId", "")))
             if entry is not None:
-                entry.agent.cancel()
+                for prompt in entry.prompts:
+                    prompt.cancel()
+                if entry.turn is not None:
+                    entry.turn.cancel()
         # `notifications/initialized` and any other notification need no response.
 
     def _initialize(self, params: dict) -> dict:
         client = params.get("clientCapabilities") or {}
-        self._elicitation = client.get("elicitation") is not None
+        self._elicitation = (client.get("elicitation") or {}).get("form") is not None
+        self._subagents = client.get("subagents") is not None
         session_caps = client.get("session") or {}
         self._notices = session_caps.get("notices") is not None
         self._compaction = session_caps.get("compaction") is not None
@@ -179,29 +188,52 @@ class AcpServer:
         }
 
     async def _session_new(self, params: dict) -> dict:
-        cwd = str(params.get("cwd", ""))
-        if not cwd:
-            raise RpcError(INVALID_PARAMS, "session/new requires an absolute cwd")
-        assert self._connection is not None
+        cwd = self._cwd(params)
         session = create_session(path=self._config_path, yolo=self._yolo, cwd=cwd)
+        return await self._open_session(session, replay=False)
+
+    @staticmethod
+    def _cwd(params: dict) -> str:
+        cwd = params.get("cwd")
+        if not isinstance(cwd, str) or not os.path.isabs(cwd):
+            raise RpcError(INVALID_PARAMS, "session requires an absolute cwd")
+        return cwd
+
+    def _bridge(self, agent: Agent) -> AcpBridge:
+        assert self._connection is not None
+        agent.session.next_hints_available = False
+        return AcpBridge(self._connection, agent.session.uid, agent, elicitation=self._elicitation, notices=self._notices, compaction=self._compaction)
+
+    async def _open_session(self, session: Session, *, replay: bool) -> dict:
+        assert self._connection is not None
+        entry = None
         try:
             session.ensure_ownership()
-            session.next_hints_available = False  # no chip UI over ACP; don't offer an invisible tool
             agent = Agent(session)
-            bridge = AcpBridge(self._connection, session.uid, agent, elicitation=self._elicitation, notices=self._notices, compaction=self._compaction)
-            subagents = AcpSubagents(self._connection, session.subagents) if session.subagents is not None else None
-            if session.skills is not None:
+            entry = _Entry(session, agent, self._bridge(agent))
+            if self._subagents and session.subagents is not None:
+                AcpSubagents(self._connection, session.subagents, self._bridge)
+            if session.resumed:
+                if session.subagents is not None:
+                    await session.subagents.restore()
+            elif session.skills is not None:
                 await run_blocking(session.skills.reload)
-            discovery = asyncio.ensure_future(self._discover_mcp(session))
+            entry.discovery = asyncio.create_task(self._discover_mcp(session))
             await agent.start_session()
+            if replay:
+                entry.bridge.replay_history()
+            self._announce_commands(session.uid)
+            result = {"modes": self._modes_state(session), "configOptions": self._config_options(session)}
+            if not session.resumed:
+                result["sessionId"] = session.uid
         except BaseException:
-            session.close()
+            if entry is None:
+                session.close()
+            else:
+                await self._settle_entry(entry)
             raise
-        self._sessions[session.uid] = _Entry(session, agent, bridge, discovery, subagents=subagents)
-        # ACP passes mcpServers here; this revision uses wizolt's own configured servers, so the
-        # list is accepted and ignored rather than silently merged into a different config model.
-        self._announce_commands(session.uid)
-        return {"sessionId": session.uid, "modes": self._modes_state(session), "configOptions": self._config_options(session)}
+        self._sessions[session.uid] = entry
+        return result
 
     async def _discover_mcp(self, session: Session) -> None:
         if session.mcp is not None:
@@ -211,34 +243,46 @@ class AcpServer:
         entry = self._sessions.get(str(params.get("sessionId", "")))
         if entry is None:
             raise RpcError(INVALID_PARAMS, "Unknown session")
-        user_input = await self._prompt_input(entry.session, params.get("prompt") or [])
-        text = str(user_input)
-        if text.startswith("/"):
-            return await self._run_command(entry, text)
-        if entry.agent.turn_active:
-            # Steering: a prompt that arrives mid-turn joins the running turn as a queued follow-up
-            # (the terminal's typed-ahead path) rather than being rejected. Its response stays pending
-            # until that turn ends, then carries the turn's stop reason.
-            entry.session.enqueue_user_input(user_input)
-            turn = entry.turn
-            if turn is not None:
-                return await asyncio.shield(turn)
-            return {"stopReason": "end_turn"}
-        entry.bridge.begin_turn()
-        entry.turn = asyncio.current_task()
-        answer = ""
-        stop_reason = "end_turn"
+        task = asyncio.create_task(self._dispatch_prompt(entry, params.get("prompt")))
+        entry.prompts.add(task)
         try:
-            answer = await entry.agent.run(user_input)
+            return await task
         except asyncio.CancelledError:
-            stop_reason = "cancelled"
-        except Exception as error:
-            entry.bridge.finish_turn("")
-            raise RpcError(-32603, str(error)) from error
+            # The turn owns model/tool cleanup. Its response follows the final updates.
+            if entry.turn is not None and entry.turn.cancelling():
+                await asyncio.gather(entry.turn, return_exceptions=True)
+            return {"stopReason": "cancelled"}
         finally:
-            entry.turn = None
-        entry.bridge.finish_turn(answer)
-        return {"stopReason": stop_reason}
+            entry.prompts.discard(task)
+
+    async def _dispatch_prompt(self, entry: _Entry, blocks: object) -> dict:
+        if not isinstance(blocks, list) or not all(isinstance(block, dict) for block in blocks):
+            raise RpcError(INVALID_PARAMS, "prompt requires a list of content blocks")
+        user_input = await self._prompt_input(entry.session, blocks)
+        if self._sessions.get(entry.session.uid) is not entry:
+            raise RpcError(INVALID_PARAMS, "Session closed")
+        if len(blocks) == 1 and blocks[0].get("type") == "text" and user_input.startswith("/"):
+            return await self._run_command(entry, user_input)
+        if entry.turn is None or entry.turn.done():
+            entry.turn = asyncio.create_task(self._run_prompt(entry, user_input))
+        else:
+            entry.session.enqueue_user_input(user_input)
+        return await asyncio.shield(entry.turn)
+
+    async def _run_prompt(self, entry: _Entry, user_input: UserInput) -> dict:
+        try:
+            while True:
+                await entry.bridge.run_turn(user_input)
+                # Input can arrive after the last model request has claimed the inbox.
+                pending = next((item for item in entry.session.pending_user_inputs if not item.next_turn and not item.commands), None)
+                if pending is None:
+                    return {"stopReason": "end_turn"}
+                entry.session.pending_user_inputs.remove(pending)
+                user_input = pending.user_input()
+        except asyncio.CancelledError:
+            return {"stopReason": "cancelled"}
+        except Exception as error:
+            raise RpcError(-32603, str(error)) from error
 
     async def _prompt_input(self, session: Session, blocks: list) -> UserInput:
         parts: list[str] = []
@@ -254,15 +298,22 @@ class AcpServer:
                 parts.append(f"[resource: {block.get('name', '')}]({block.get('uri', '')})")
             elif kind == "resource":
                 resource = block.get("resource") or {}
-                if "text" in resource:
+                if not isinstance(resource, dict):
+                    raise RpcError(INVALID_PARAMS, "resource must be an object")
+                if isinstance(resource.get("text"), str):
                     parts.append(str(resource["text"]))
                 elif "blob" in resource and str(resource.get("mimeType", "")).startswith("image/"):
                     images.append(await self._load_image(session, {"data": resource["blob"]}))
                     parts.append(IMAGE_MARKER)
+                else:
+                    raise RpcError(INVALID_PARAMS, "Expected a text or image resource")
             else:
                 raise RpcError(INVALID_PARAMS, f"Unsupported content block: {kind}")
         text = "\n\n".join(part for part in parts if part)
-        return UserInput(text, tuple(images))
+        try:
+            return UserInput(text, tuple(images))
+        except ValueError as error:
+            raise RpcError(INVALID_PARAMS, str(error)) from error
 
     async def _load_image(self, session: Session, block: dict) -> ImageRef:
         """Decode an ACP image block into a stored session asset through a temporary file the
@@ -270,24 +321,22 @@ class AcpServer:
         data = block.get("data")
         if not isinstance(data, str) or not data:
             raise RpcError(INVALID_PARAMS, "image block requires base64 data")
-        try:
-            raw = base64.b64decode(data, validate=True)
-        except ValueError as error:
-            raise RpcError(INVALID_PARAMS, "image block data is not valid base64") from error
-        path = await run_blocking(lambda: self._write_temp(raw))
-        try:
-            return await session.images.load(path)
-        except WizoltError as error:
-            raise RpcError(INVALID_PARAMS, str(error)) from error
-        finally:
-            await run_blocking(lambda: os.path.exists(path) and os.unlink(path))
+        if len(data) > 4 * ((MAX_IMAGE_BYTES + 2) // 3):
+            raise RpcError(INVALID_PARAMS, "Image exceeds the size limit")
+        with tempfile.NamedTemporaryFile(prefix="acp-image-") as source:
 
-    @staticmethod
-    def _write_temp(raw: bytes) -> str:
-        fd, path = tempfile.mkstemp(prefix="acp-image-")
-        with os.fdopen(fd, "wb") as file:
-            file.write(raw)
-        return path
+            def decode() -> None:
+                try:
+                    source.write(base64.b64decode(data, validate=True))
+                except ValueError as error:
+                    raise RpcError(INVALID_PARAMS, "image block data is not valid base64") from error
+                source.flush()
+
+            await run_blocking(decode)
+            try:
+                return await session.images.load(source.name)
+            except WizoltError as error:
+                raise RpcError(INVALID_PARAMS, str(error)) from error
 
     def _load_config(self) -> tuple[Config, RuntimeSettings, CatalogRuntime]:
         data = ConfigFile.load(self._config_path)
@@ -315,37 +364,23 @@ class AcpServer:
     async def _restore_session(self, params: dict, *, replay: bool) -> dict:
         """session/load (replay the transcript) and session/resume (restore context only) share
         assembly; load_session takes the writable lease and reloads skills before returning."""
-        cwd = str(params.get("cwd") or "")
+        cwd = self._cwd(params)
         session_id = str(params.get("sessionId") or "")
-        if not cwd or not session_id:
+        if not session_id or os.path.basename(session_id) != session_id:
             raise RpcError(INVALID_PARAMS, "session requires a sessionId and an absolute cwd")
         if session_id in self._sessions:
             raise RpcError(INVALID_REQUEST, "Session already active")
         assert self._connection is not None
         config, settings, catalog = self._load_config()
+        if not os.path.isfile(SessionSnapshotStore.session_path(config.data_dir, cwd, session_id)):
+            raise RpcError(INVALID_PARAMS, "Unknown session for this cwd")
         try:
             session = load_session(session_id, config=config, settings=settings, cwd=cwd, catalog=catalog)
         except SessionBusyError as error:
             raise RpcError(INVALID_REQUEST, str(error)) from error
         except WizoltError as error:
             raise RpcError(INVALID_PARAMS, str(error)) from error
-        try:
-            session.next_hints_available = False
-            agent = Agent(session)
-            bridge = AcpBridge(self._connection, session.uid, agent, elicitation=self._elicitation, notices=self._notices, compaction=self._compaction)
-            subagents = AcpSubagents(self._connection, session.subagents) if session.subagents is not None else None
-            if session.subagents is not None:
-                await session.subagents.restore()
-            discovery = asyncio.ensure_future(self._discover_mcp(session))
-            await agent.start_session()
-        except BaseException:
-            session.close()
-            raise
-        self._sessions[session.uid] = _Entry(session, agent, bridge, discovery, subagents=subagents)
-        if replay:
-            bridge.replay_history()
-        self._announce_commands(session.uid)
-        return {"modes": self._modes_state(session), "configOptions": self._config_options(session)}
+        return await self._open_session(session, replay=replay)
 
     def _modes_state(self, session: Session) -> dict:
         return {
@@ -399,7 +434,7 @@ class AcpServer:
         )
         return {}
 
-    def _session_set_config_option(self, params: dict) -> dict:
+    async def _session_set_config_option(self, params: dict) -> dict:
         entry = self._sessions.get(str(params.get("sessionId", "")))
         if entry is None:
             raise RpcError(INVALID_PARAMS, "Unknown session")
@@ -408,18 +443,26 @@ class AcpServer:
         if not isinstance(value, str) or not value:
             raise RpcError(INVALID_PARAMS, "config option value must be a non-empty string")
         session = entry.session
-        if config_id == "model":
-            self._set_model(session, value)
-        elif config_id == "provider":
-            self._set_provider(session, value)
-        elif config_id == "reasoning":
-            self._set_reasoning(session, value)
-        elif config_id == "api":
-            self._set_api(session, value)
-        else:
-            raise RpcError(INVALID_PARAMS, f"Unknown config option: {config_id}")
+        self._set_option(session, config_id, value)
+        write = asyncio.create_task(session.save_snapshot())
+        entry.config_writes.add(write)
+        try:
+            await write
+        finally:
+            entry.config_writes.discard(write)
         self._announce_config(session)
         return {"configOptions": self._config_options(session)}
+
+    def _set_option(self, session: Session, config_id: str, value: str) -> str:
+        if config_id == "model":
+            return self._set_model(session, value)
+        if config_id == "provider":
+            return self._set_provider(session, value)
+        if config_id == "reasoning":
+            return self._set_reasoning(session, value)
+        if config_id == "api":
+            return self._set_api(session, value)
+        raise RpcError(INVALID_PARAMS, f"Unknown config option: {config_id}")
 
     def _set_model(self, session: Session, model: str) -> str:
         provider = session.config.provider
@@ -501,24 +544,14 @@ class AcpServer:
         name, args = name.strip(), args.strip()
         session = entry.session
         try:
-            if name == "model":
+            if name in {"model", "provider", "reason", "api"}:
                 if not args:
-                    raise RpcError(INVALID_PARAMS, "Usage: /model MODEL")
-                result = self._set_model(session, args)
-                self._announce_config(session)
-            elif name == "provider":
-                if not args:
-                    raise RpcError(INVALID_PARAMS, "Usage: /provider NAME")
-                result = self._set_provider(session, args)
-                self._announce_config(session)
-            elif name == "reason":
-                result = self._set_reasoning(session, args)
-                self._announce_config(session)
-            elif name == "api":
-                result = self._set_api(session, args)
+                    raise RpcError(INVALID_PARAMS, f"Usage: /{name} VALUE")
+                result = self._set_option(session, "reasoning" if name == "reason" else name, args)
+                await session.save_snapshot()
                 self._announce_config(session)
             elif name == "yolo":
-                session.settings.yolo = not session.settings.yolo
+                self._session_set_mode({"sessionId": session.uid, "modeId": "default" if session.settings.yolo else "yolo"})
                 result = "yolo: " + ("on" if session.settings.yolo else "off")
             elif name == "strict":
                 provider = session.config.provider
@@ -526,6 +559,7 @@ class AcpServer:
                 result = "strict_tools: " + ("on" if provider.strict_tools else "off")
             elif name == "compact":
                 session.context_compact_requested = True
+                await session.save_snapshot()
                 result = "Compaction requested; it runs at the next turn."
             elif name == "name":
                 if not args:
@@ -564,7 +598,10 @@ class AcpServer:
         entry = self._sessions.pop(str(params.get("sessionId") or ""), None)
         if entry is None:
             raise RpcError(INVALID_PARAMS, "Unknown session")
-        await self._settle_entry(entry)
+        closing = asyncio.create_task(self._settle_entry(entry))
+        self._closing.add(closing)
+        closing.add_done_callback(self._closing.discard)
+        await asyncio.shield(closing)
         return {}
 
     async def _session_delete(self, params: dict) -> dict:
@@ -574,16 +611,23 @@ class AcpServer:
         if uid in self._sessions:
             raise RpcError(INVALID_PARAMS, "session is open; close it before deleting")
         data_dir = Config.data_dir_from(ConfigFile.load(self._config_path))
-        deleted = await run_blocking(lambda: SessionSnapshotStore.delete_session(data_dir, uid))
+        try:
+            deleted = await run_blocking(lambda: SessionSnapshotStore.delete_session(data_dir, uid))
+        except SessionBusyError as error:
+            raise RpcError(INVALID_REQUEST, str(error)) from error
         if not deleted:
             raise RpcError(INVALID_PARAMS, f"Unknown session: {uid}")
         return {}
 
     async def _settle_entry(self, entry: _Entry) -> None:
-        entry.agent.cancel()
+        prompts = tuple(entry.prompts)
+        for prompt in prompts:
+            prompt.cancel()
         if entry.turn is not None:
+            entry.turn.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await entry.turn
+        await asyncio.gather(*prompts, *entry.config_writes, return_exceptions=True)
         if entry.discovery is not None:
             entry.discovery.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -599,3 +643,4 @@ class AcpServer:
         for entry in self._sessions.values():
             await self._settle_entry(entry)
         self._sessions.clear()
+        await asyncio.gather(*self._closing)

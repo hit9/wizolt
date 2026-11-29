@@ -41,7 +41,7 @@ The engine already reports through `UiHooks`; ACP needed two facts it did not ye
   `run_nested`), `in_progress` at the execution sites, and the terminal phase in
   `finish`/`reject`/`skip_message`/`builtin_echo_message`/the plugin-produced branch. The textual
   log through `output_fn` is independent: an embedding may want either without the other.
-- `permission_request(call, tool) -> (confirmed, reason)` — `confirm()` consults it after
+- `permission_request(call, tool, remember) -> (confirmed, reason)` — `confirm()` consults it after
   shell-hook permissions settle, instead of drawing the typed/form prompt. It returns `confirm()`'s
   own contract; a cancelled prompt is `(False, "")`. `None` keeps the interactive prompt, so the
   CLI is unchanged.
@@ -82,14 +82,15 @@ structured frontend uses them the same way.
   that `ImageInputs.load` inspects and copies into the session's content-addressed assets; the prompt
   becomes a `UserInput` with one marker per image, and `Agent.run` admits it as the terminal does. No
   second image store.
-- **Ask maps to one elicitation form.** When the client advertises `elicitation`, `question_fn` sends
+- **Ask maps to one elicitation form.** When the client advertises `elicitation.form`, `question_fn` sends
   `elicitation/create` with a string property per question (an `enum` for choices); an accept returns
   the answers, a decline or cancel returns `DISMISSED`, exactly the CLI's dismissal. Without the
   capability the question is dismissed as before.
 - **Steering reuses the terminal queue.** v1's prompt turn is sequential, but a prompt that arrives
   mid-turn is not rejected: it is enqueued via `session.enqueue_user_input` (the typed-ahead path the
-  engine claims at the next request boundary), and its response stays pending until the running turn
-  ends, carrying that turn's stop reason. Slash commands still run immediately, mid-turn or not.
+  engine claims at the next request boundary), and its response stays pending until the running
+  turn has settled. A follow-up that missed the final request starts another turn before the reply.
+  Slash commands still run immediately.
 - **Usage and plan are read-only projections.** `usage_update` reads `session.context_fill()` (the
   status bar's own source) at turn end; the basic `plan` checklist projects `session.state.plan` when
   a `Note` call completes. Both reuse existing state through the bridge's own wiring — the terminal's
@@ -106,8 +107,8 @@ structured frontend uses them the same way.
 - **Remote discovery is on demand.** `/models` calls `model/discovery.py` (terminal-free, shared with
   the terminal picker). The model config option lists configured models only, so session start makes
   no network call; discovery is a deliberate command, best-effort and empty on any failure.
-- **Subagents reuse the group's seams.** `AcpSubagents` wires the existing `on_created`/`on_changed`/
-  `on_archived`/`driver` callbacks: announce each child via `subagent_update` on its parent, route the
+- **Subagents reuse the group's seams.** When the client advertises `subagents`, `AcpSubagents`
+  wires the existing `on_created`/`on_changed`/`on_archived`/`driver` callbacks: announce each child via `subagent_update` on its parent, route the
   child's events through its own `AcpBridge`, and drive child turns with `Agent.run`. The subagent core
   is unchanged; the terminal wires the same seams.
 - **History replay is structured, not terminal.** `session/load` streams the durable transcript
@@ -115,9 +116,6 @@ structured frontend uses them the same way.
   stored results — reusing the same low-level helpers as `cli/resume.py` (image labels, reaction
   split, codec internals) without importing the terminal stack. `session/resume` restores context
   without replay; both share `load_session`'s writable lease and skill reload.
-- **Ask has no line input.** `question_fn` is left unset and the injected `input_fn` returns
-  `None`, which Ask reads as a dismissal. ACP v1 elicitation is the future home for structured
-  questions; until then a free-text page is honestly unanswerable.
 
 ## Error and shutdown strategy
 
@@ -147,5 +145,5 @@ releases its own lease before the error propagates.
   it), so it waits for the standard rather than a private extension.
 - **Client `fs`/`terminal` delegation**: route IO through the editor only on a demonstrated need.
 - **`authenticate`/`logout`, audio prompts**: not advertised. `session/delete` (rejects an open
-  session; `SessionSnapshotStore.delete_session` removes log + sidecar) and embeddedContext (text/image
-  resources, resource links) are done.
+  session; the snapshot store holds the family lease while removing logs, sidecars and assets) and
+  embeddedContext (text/image resources, resource links) are done.

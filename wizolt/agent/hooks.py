@@ -86,10 +86,11 @@ class UiHooks:
     # through output_fn is unaffected either way.
     on_tool_event: Callable[[ToolEvent], None] | None = None
     # Structured approval: when set, confirm() asks this instead of drawing the typed/form
-    # prompt, after shell-hook permissions are settled. Returns confirm()'s own contract,
+    # prompt. The third argument permits remembering the answer for future calls.
+    # Called after shell-hook permissions are settled. Returns confirm()'s own contract,
     # (confirmed, refusal reason); a cancelled prompt is (False, ""). None keeps the interactive
     # prompt. The embedding owns unblocking its wait when the turn is cancelled.
-    permission_request: Callable[[ToolCall, Tool], Awaitable[tuple[bool, str]]] | None = None
+    permission_request: Callable[[ToolCall, Tool, bool], Awaitable[tuple[bool, str]]] | None = None
     # A live one-line preview of a running command: start(budget) then output(stream, text).
     # None degrades to no preview.
     live_start: Callable[..., None] | None = None
