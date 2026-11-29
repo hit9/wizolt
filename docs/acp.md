@@ -31,8 +31,8 @@ editor never needs the keys.
 - Switch approval mode (Default asks before a mutating tool; YOLO auto-approves) and pick the
   model, provider, reasoning effort and API wire from the editor.
 - Prompt commands: `/model`, `/provider`, `/reason`, `/api`, `/yolo`, `/strict`, `/status`,
-  `/name`, `/language`, `/set`, `/ps`, `/mcp` (status or `tools`), and `/compact` (compacts at the
-  next turn).
+  `/name`, `/language`, `/set`, `/ps`, `/mcp` (status or `tools`), `/skills`, `/config`, `/catalog`
+  (status), and `/compact` (compacts at the next turn).
 - Image prompts: attach an image and wizolt sees it, stored as a session asset.
 - The editor shows your context usage and the agent's plan (from `Note`) as it works, plus
   compaction progress and image-routing notices when the editor supports them.

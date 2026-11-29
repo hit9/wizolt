@@ -29,6 +29,7 @@ from wizolt.session import SessionBusyError, SessionSnapshotStore
 from wizolt.session.overrides import apply_set_value, realign_reasoning, record_provider_override
 from wizolt.ui.acp.bridge import AcpBridge
 from wizolt.ui.acp.transport import INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, Connection, RpcError
+from wizolt.ui.reports import catalog_status, config_report, skills_listing
 
 if TYPE_CHECKING:
     from wizolt.session import Session
@@ -54,6 +55,9 @@ _COMMANDS = (
     {"name": "set", "description": "Set a runtime config key", "input": {"hint": "KEY VALUE"}},
     {"name": "ps", "description": "List active background jobs"},
     {"name": "mcp", "description": "MCP server status, or /mcp tools [server]"},
+    {"name": "skills", "description": "List installed skills"},
+    {"name": "config", "description": "Show the effective provider and runtime config"},
+    {"name": "catalog", "description": "Show the active provider catalog status"},
     {"name": "compact", "description": "Compact the conversation context at the next turn"},
 )
 
@@ -489,6 +493,12 @@ class AcpServer:
                 result = self._ps_text(session)
             elif name == "mcp":
                 result = self._mcp_text(session, args)
+            elif name == "skills":
+                result = skills_listing(session) if args in ("", "list") else "Skill trust/reload stays in the terminal"
+            elif name == "config":
+                result = config_report(session)
+            elif name == "catalog":
+                result = catalog_status(session) if args in ("", "status") else "Catalog sync stays in the terminal"
             elif name == "status":
                 result = self._status_text(session)
             else:

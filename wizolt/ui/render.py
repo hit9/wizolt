@@ -45,6 +45,7 @@ from wizolt.base import (
 from wizolt.formats import clean, clip
 from wizolt.sdk import Line
 from wizolt.ui.bars import BarLayout, Value
+from wizolt.ui.tables import markdown_table as markdown_table  # noqa: PLC0414 - re-export for callers
 from wizolt.ui.themes import BUILTIN as NAMED_THEMES
 from wizolt.ui.themes import (
     CONTEXT_COLORS,
@@ -367,19 +368,6 @@ class RecordedOutput(str):
             self.drawn = UiPrinter.render_to_ansi(self.parts, color_depth=self.color_depth)
             self.theme = Theme.key()
         return self.drawn
-
-
-def markdown_table(headers: list[str], rows: list[tuple]) -> str:
-    def cell(value: object) -> str:
-        return Text.clean(str(value)).replace("\n", " ").replace("|", "\\|")
-
-    return "\n".join(
-        [
-            "| " + " | ".join(headers) + " |",
-            "| " + " | ".join("---" for _ in headers) + " |",
-            *("| " + " | ".join(cell(value) for value in row) + " |" for row in rows),
-        ]
-    )
 
 
 MAX_RENDERED_SOURCES = 10

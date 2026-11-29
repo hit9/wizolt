@@ -99,6 +99,10 @@ structured frontend uses them the same way.
   capability an image notice falls back to an agent message. `allow_always` is an ACP-scoped per-tool
   memory in the bridge, never the terminal's. `/set` shares `apply_set_value` (sunk to
   `session/overrides.py` with the key map); `session_info_update` carries the title on `/name`.
+- **Read-only reports are shared, not duplicated.** `/skills`, `/config` and `/catalog status` call
+  `ui/reports.py` (terminal-free); `markdown_table` sank to `ui/tables.py`. The terminal commands
+  delegate to the same cores, so editor and terminal render identical text. Mutating actions (skill
+  trust/reload, catalog sync) stay terminal-only.
 - **History replay is structured, not terminal.** `session/load` streams the durable transcript
   back through `bridge.replay_history` — user/assistant chunks and tool cards paired with their
   stored results — reusing the same low-level helpers as `cli/resume.py` (image labels, reaction

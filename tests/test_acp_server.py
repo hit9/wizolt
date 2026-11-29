@@ -290,6 +290,9 @@ async def test_new_session_advertises_modes_model_and_commands(tmp_path, monkeyp
             "set",
             "ps",
             "mcp",
+            "skills",
+            "config",
+            "catalog",
             "compact",
         }
     finally:
@@ -613,5 +616,19 @@ async def test_mcp_command_without_servers(tmp_path, monkeypatch):
         await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/mcp"}]})
         text = "".join(u["content"]["text"] for u in updates(conn, "agent_message_chunk"))
         assert "MCP not configured" in text or "MCP" in text
+    finally:
+        await server.close()
+
+
+async def test_readonly_report_commands(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        for command in ("/config", "/skills", "/catalog"):
+            await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": command}]})
+        text = "".join(u["content"]["text"] for u in updates(conn, "agent_message_chunk"))
+        assert "provider.active:" in text
+        assert "Skills" in text or "No skills installed" in text
+        assert "catalog" in text
     finally:
         await server.close()
