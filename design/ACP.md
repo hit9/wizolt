@@ -106,6 +106,10 @@ structured frontend uses them the same way.
 - **Remote discovery is on demand.** `/models` calls `model/discovery.py` (terminal-free, shared with
   the terminal picker). The model config option lists configured models only, so session start makes
   no network call; discovery is a deliberate command, best-effort and empty on any failure.
+- **Subagents reuse the group's seams.** `AcpSubagents` wires the existing `on_created`/`on_changed`/
+  `on_archived`/`driver` callbacks: announce each child via `subagent_update` on its parent, route the
+  child's events through its own `AcpBridge`, and drive child turns with `Agent.run`. The subagent core
+  is unchanged; the terminal wires the same seams.
 - **History replay is structured, not terminal.** `session/load` streams the durable transcript
   back through `bridge.replay_history` — user/assistant chunks and tool cards paired with their
   stored results — reusing the same low-level helpers as `cli/resume.py` (image labels, reaction
@@ -141,8 +145,5 @@ releases its own lease before the error propagates.
   server drain that runs each held input as its own turn, resolving that prompt's response at its own
   turn end — unlike steering, which joins the live turn. Low value before v2 (no real client triggers
   it), so it waits for the standard rather than a private extension.
-- **Subagent updates** (`subagent_update`): exposing children as ACP child sessions with their own
-  event traffic is a larger architecture, not a notification wire; not surfaced yet. Usage, plan and
-  compaction are done.
 - **Client `fs`/`terminal` delegation**: route IO through the editor only on a demonstrated need.
 - **`authenticate`/`logout`, `session/delete`, audio/embeddedContext prompts**: not advertised.

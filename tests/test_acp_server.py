@@ -643,3 +643,23 @@ async def test_models_command_without_provider_url(tmp_path, monkeypatch):
         assert "No remote models discovered" in "".join(u["content"]["text"] for u in updates(conn, "agent_message_chunk"))
     finally:
         await server.close()
+
+
+async def test_subagent_spawn_announces_child(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+
+    async def fake_request(self, messages, tools=None, *, reason="normal"):
+        return {"role": "assistant", "content": "child done"}, [], "child done"
+
+    monkeypatch.setattr("wizolt.model.client.ModelClient.request", fake_request)
+    try:
+        payload = {"action": "spawn", "name": "worker", "message": "do it"}
+        spawn = ToolCall("sub-1", "Subagent", [payload], payload=payload)
+        server._sessions[sid].agent.model = FakeModel([([spawn], ""), ([], "parent done")])
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "go"}]})
+        subs = updates(conn, "subagent_update")
+        assert subs and subs[0]["sessionId"] != sid
+        assert subs[0]["title"] == "worker"
+    finally:
+        await server.close()

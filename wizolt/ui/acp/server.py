@@ -33,7 +33,8 @@ from wizolt.ui.acp.transport import INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_
 from wizolt.ui.reports import catalog_status, config_report, skills_listing
 
 if TYPE_CHECKING:
-    from wizolt.session import Session
+    from wizolt.agent.subagents import AgentEntry, Subagents
+    from wizolt.session import QueuedInput, Session
 
 PROTOCOL_VERSION = 1
 
@@ -71,6 +72,43 @@ class _Entry:
     bridge: AcpBridge
     discovery: asyncio.Task | None = None
     turn: asyncio.Task | None = None
+    subagents: AcpSubagents | None = None
+
+
+class AcpSubagents:
+    """Wire the subagent group's seams to ACP: announce each child on its parent, route the child's
+    events through its own bridge, and drive child turns with ``Agent.run``. Reuses the group's
+    existing ``on_created``/``on_changed``/``on_archived``/``driver`` callbacks -- the terminal wires
+    the same seams, so the subagent core is unchanged."""
+
+    def __init__(self, connection: Connection, group: Subagents):
+        self._connection = connection
+        self._group = group
+        self._bridges: dict[str, AcpBridge] = {}
+        group.on_created = self._attach
+        group.on_changed = self._changed
+        group.on_archived = self._archived
+        group.driver = self._drive
+
+    async def _attach(self, agent: Agent) -> None:
+        session = agent.session
+        self._bridges[session.uid] = AcpBridge(self._connection, session.uid, agent)
+        entry = self._group.entry(session.uid)
+        self._announce(entry.parent, {"sessionUpdate": "subagent_update", "sessionId": session.uid, "title": session.agent_name, "cwd": session.cwd})
+
+    def _changed(self, entry: AgentEntry) -> None:
+        uid = entry.agent.session.uid
+        if uid in self._bridges:
+            self._announce(entry.parent, {"sessionUpdate": "subagent_update", "sessionId": uid})
+
+    async def _archived(self, uid: str) -> None:
+        self._bridges.pop(uid, None)
+
+    async def _drive(self, agent: Agent, queued: QueuedInput) -> None:
+        await agent.run(queued.user_input())
+
+    def _announce(self, parent: str, update: dict) -> None:
+        self._connection.send_notification("session/update", {"sessionId": parent, "update": update})
 
 
 class AcpServer:
@@ -149,6 +187,7 @@ class AcpServer:
             session.next_hints_available = False  # no chip UI over ACP; don't offer an invisible tool
             agent = Agent(session)
             bridge = AcpBridge(self._connection, session.uid, agent, elicitation=self._elicitation, notices=self._notices, compaction=self._compaction)
+            subagents = AcpSubagents(self._connection, session.subagents) if session.subagents is not None else None
             if session.skills is not None:
                 await run_blocking(session.skills.reload)
             discovery = asyncio.ensure_future(self._discover_mcp(session))
@@ -156,7 +195,7 @@ class AcpServer:
         except BaseException:
             session.close()
             raise
-        self._sessions[session.uid] = _Entry(session, agent, bridge, discovery)
+        self._sessions[session.uid] = _Entry(session, agent, bridge, discovery, subagents=subagents)
         # ACP passes mcpServers here; this revision uses wizolt's own configured servers, so the
         # list is accepted and ignored rather than silently merged into a different config model.
         self._announce_commands(session.uid)
@@ -289,12 +328,15 @@ class AcpServer:
             session.next_hints_available = False
             agent = Agent(session)
             bridge = AcpBridge(self._connection, session.uid, agent, elicitation=self._elicitation, notices=self._notices, compaction=self._compaction)
+            subagents = AcpSubagents(self._connection, session.subagents) if session.subagents is not None else None
+            if session.subagents is not None:
+                await session.subagents.restore()
             discovery = asyncio.ensure_future(self._discover_mcp(session))
             await agent.start_session()
         except BaseException:
             session.close()
             raise
-        self._sessions[session.uid] = _Entry(session, agent, bridge, discovery)
+        self._sessions[session.uid] = _Entry(session, agent, bridge, discovery, subagents=subagents)
         if replay:
             bridge.replay_history()
         self._announce_commands(session.uid)

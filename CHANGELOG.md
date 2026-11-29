@@ -14,6 +14,7 @@
 - ACP observability and approval: `session_info_update` (title via `/name`), capability-gated `notice` (image routing) and `compaction_update`, and an `allow_always` permission option remembered per tool for the session. New prompt commands `/name`, `/language`, `/set`, `/ps`, `/mcp` (status or `tools`); the `/set` key map and `apply_set_value` sank to `session/overrides.py`, shared with the CLI.
 - ACP read-only reports: `/skills`, `/config` and `/catalog` (status) render the same text as the terminal. The listing cores moved to a terminal-free `wizolt/ui/reports.py` and `markdown_table` to `wizolt/ui/tables.py`; the terminal commands delegate, so behavior is unchanged.
 - ACP `/models` discovers the provider's remote model listing on demand. The discovery core moved to a terminal-free `wizolt/model/discovery.py`, shared with the terminal `/model` picker; the model dropdown still lists configured models (no network at session start).
+- ACP subagents: a spawned child is announced via `subagent_update` on its parent and routes its own live events through a child bridge; child turns run through `Agent.run`. `AcpSubagents` wires the subagent group's existing `on_created`/`on_changed`/`on_archived`/`driver` seams, leaving the subagent core and the terminal unchanged.
 
 ## 0.79.3 - 2026-11-24
 
