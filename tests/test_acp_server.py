@@ -50,10 +50,12 @@ def updates(conn, kind=None):
     return [p["update"] for m, p in conn.notifications if m == "session/update" and (kind is None or p["update"].get("sessionUpdate") == kind)]
 
 
-async def make_server(tmp_path, monkeypatch, conn=None, yolo=False):
+async def make_server(tmp_path, monkeypatch, conn=None, yolo=False, elicitation=False):
     data = {"paths": {"data_dir": str(tmp_path / "data")}}
     monkeypatch.setattr("wizolt.agent.lifecycle.ConfigFile.load", lambda path=None: data)
     server = AcpServer(conn if conn is not None else FakeConnection(), yolo=yolo)
+    if elicitation:
+        await server.handle_request("initialize", {"clientCapabilities": {"elicitation": {}}})
     result = await server.handle_request("session/new", {"cwd": str(tmp_path)})
     return server, result["sessionId"]
 
@@ -348,5 +350,69 @@ async def test_unknown_slash_command_reports_without_a_turn(tmp_path, monkeypatc
         result = await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/nope"}]})
         assert result == {"stopReason": "end_turn"}
         assert "Unknown command: /nope" in "".join(u["content"]["text"] for u in updates(conn, "agent_message_chunk"))
+    finally:
+        await server.close()
+
+
+_PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+
+
+async def test_initialize_advertises_image_prompt(tmp_path, monkeypatch):
+    server, _ = await make_server(tmp_path, monkeypatch)
+    try:
+        caps = (await server.handle_request("initialize", {}))["agentCapabilities"]
+        assert caps["promptCapabilities"]["image"] is True
+    finally:
+        await server.close()
+
+
+async def test_image_prompt_stores_a_session_asset(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        server._sessions[sid].agent.model = FakeModel([([], "saw it")])
+        prompt = [{"type": "text", "text": "what is this"}, {"type": "image", "data": _PNG_1X1, "mimeType": "image/png"}]
+        result = await server.handle_request("session/prompt", {"sessionId": sid, "prompt": prompt})
+        assert result == {"stopReason": "end_turn"}
+        user = next(m for m in server._sessions[sid].session.messages if m.get("role") == "user")
+        assert user.get("_images")
+    finally:
+        await server.close()
+
+
+async def test_image_invalid_base64_is_invalid_params(tmp_path, monkeypatch):
+    server, sid = await make_server(tmp_path, monkeypatch)
+    try:
+        with pytest.raises(Exception) as exc:
+            await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "image", "data": "not base64!", "mimeType": "image/png"}]})
+        assert exc.value.code == -32602
+    finally:
+        await server.close()
+
+
+async def test_elicitation_accept_answers_ask(tmp_path, monkeypatch):
+    conn = FakeConnection(outcome={"action": "accept", "content": {"q0": "Refactor"}})
+    server, sid = await make_server(tmp_path, monkeypatch, conn, elicitation=True)
+    try:
+        questions = [{"question": "Which?", "choices": ["Refactor", "Rewrite"]}]
+        ask = ToolCall("ask-1", "Ask", [{"questions": questions}], payload={"questions": questions})
+        server._sessions[sid].agent.model = FakeModel([([ask], ""), ([], "done")])
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "go"}]})
+        elicitation = next(p for m, p in conn.requests if m == "elicitation/create")
+        assert elicitation["requestedSchema"]["properties"]["q0"]["enum"] == ["Refactor", "Rewrite"]
+        assert any("Refactor" in str(m.get("content")) for m in server._sessions[sid].session.messages)
+    finally:
+        await server.close()
+
+
+async def test_elicitation_decline_dismisses_ask(tmp_path, monkeypatch):
+    conn = FakeConnection(outcome={"action": "decline"})
+    server, sid = await make_server(tmp_path, monkeypatch, conn, elicitation=True)
+    try:
+        questions = [{"question": "Which?", "choices": ["Refactor", "Rewrite"]}]
+        ask = ToolCall("ask-1", "Ask", [{"questions": questions}], payload={"questions": questions})
+        server._sessions[sid].agent.model = FakeModel([([ask], ""), ([], "done")])
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "go"}]})
+        assert any("dismissed the question" in str(m.get("content")) for m in server._sessions[sid].session.messages)
     finally:
         await server.close()

@@ -30,13 +30,14 @@ editor never needs the keys.
 - Switch approval mode (Default asks before a mutating tool; YOLO auto-approves) and pick the
   active model from the editor.
 - A few prompt commands: `/model NAME`, `/reason LEVEL`, and `/compact` (compacts at the next turn).
+- Image prompts: attach an image and wizolt sees it, stored as a session asset.
 
 ## What it does not do yet
 
-- No image prompts.
 - Only `/model`, `/reason` and `/compact` work as prompt commands; other configuration stays in
   the terminal or the config file.
-- An `Ask` question from the model is dismissed: this client has no free-text prompt to answer it.
+- An `Ask` question becomes a form you answer in the editor when the editor supports elicitation;
+  otherwise it is dismissed.
 - Approvals are allow-once or reject; there is no "always allow".
 - MCP servers come from your wizolt config. Servers the editor passes in are ignored.
 

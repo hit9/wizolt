@@ -13,10 +13,10 @@ from typing import TYPE_CHECKING
 
 from wizolt.agent.hooks import ToolEvent
 from wizolt.agent.prompts import LIVE_FOLLOWUP_PREFIX, split_reaction
-from wizolt.base import ToolCall, ToolError
+from wizolt.base import DISMISSED, ToolCall, ToolError
 from wizolt.image import ImageInputs
 from wizolt.session import SessionSnapshotCodec
-from wizolt.tools import TOOL_REGISTRY, tool_payload, tooloutput
+from wizolt.tools import TOOL_REGISTRY, AskSpec, tool_payload, tooloutput
 from wizolt.ui.acp.transport import Connection
 
 if TYPE_CHECKING:
@@ -40,7 +40,7 @@ _KINDS = {
 
 
 class AcpBridge:
-    def __init__(self, connection: Connection, session_id: str, agent: Agent):
+    def __init__(self, connection: Connection, session_id: str, agent: Agent, *, elicitation: bool = False):
         self._connection = connection
         self._session_id = session_id
         self._agent = agent
@@ -53,6 +53,8 @@ class AcpBridge:
         hooks.on_stream = self._stream
         hooks.on_tool_event = self._tool_event
         hooks.permission_request = self._permission
+        if elicitation:
+            hooks.question_fn = self._question
         agent.output_fn = self._sink
         agent.final_output_fn = self._sink
         agent.tools.output_fn = self._sink
@@ -83,6 +85,28 @@ class AcpBridge:
         # No line input exists over ACP. Approvals use the permission seam; an Ask free-text
         # page reads None as a dismissal, which is the honest answer this client can give.
         return None
+
+    async def _question(self, specs: list[AskSpec]) -> list[str]:
+        """Ask the editor's elicitation form; a decline or cancel is a dismissal, like the CLI."""
+        properties: dict = {}
+        for index, spec in enumerate(specs):
+            field: dict = {"type": "string", "title": spec.question}
+            if spec.choices:
+                field["enum"] = spec.choices
+            properties[f"q{index}"] = field
+        response = await self._connection.request(
+            "elicitation/create",
+            {
+                "message": "wizolt needs your input",
+                "mode": "form",
+                "sessionId": self._session_id,
+                "requestedSchema": {"type": "object", "properties": properties, "required": list(properties)},
+            },
+        )
+        if response.get("action") != "accept":
+            return [DISMISSED] * len(specs)
+        content = response.get("content") or {}
+        return [str(content.get(f"q{index}", "")) for index in range(len(specs))]
 
     def _update(self, tool_call_id: str, status: str, content: list | None = None) -> None:
         update: dict = {"sessionUpdate": "tool_call_update", "toolCallId": tool_call_id, "status": status}

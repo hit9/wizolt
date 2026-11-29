@@ -4,14 +4,17 @@ The server owns session assembly and the fixed shutdown order (stop new turns, c
 the active turn, close agent resources, release the lease). It drives `Agent.run` directly on the
 connection's loop -- the embedding boundary DESIGN.md describes -- and never imports the terminal
 stack. Capabilities are declared honestly: baseline chat, tools, approval and cancel, session
-load/list/resume/close, approval modes, model switching and slash commands; images and client
-fs/terminal are not advertised.
+load/list/resume/close, approval modes, model switching, slash commands and image prompts;
+elicitation is used when the client supports it, and client fs/terminal are not advertised.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
+import os
+import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -20,7 +23,7 @@ from wizolt.agent.engine import Agent
 from wizolt.agent.lifecycle import close_agent_resources, create_session, load_session
 from wizolt.base import WizoltError, __version__, run_blocking
 from wizolt.config import Config, ConfigFile, RuntimeSettings
-from wizolt.image import UserInput
+from wizolt.image import IMAGE_MARKER, ImageRef, UserInput
 from wizolt.providers.sync import CatalogRuntime
 from wizolt.session import SessionBusyError, SessionSnapshotStore
 from wizolt.session.overrides import realign_reasoning, record_provider_override
@@ -59,6 +62,7 @@ class AcpServer:
         self._connection = connection
         self._config_path = config_path
         self._yolo = yolo
+        self._elicitation = False
         self._sessions: dict[str, _Entry] = {}
 
     async def serve(self) -> None:
@@ -100,12 +104,14 @@ class AcpServer:
         # `notifications/initialized` and any other notification need no response.
 
     def _initialize(self, params: dict) -> dict:
+        client = params.get("clientCapabilities") or {}
+        self._elicitation = client.get("elicitation") is not None
         return {
             "protocolVersion": PROTOCOL_VERSION,
             "agentCapabilities": {
                 "loadSession": True,
                 "sessionCapabilities": {"list": {}, "resume": {}, "close": {}},
-                "promptCapabilities": {"image": False, "audio": False, "embeddedContext": False},
+                "promptCapabilities": {"image": True, "audio": False, "embeddedContext": False},
             },
             "authMethods": [],
             "agentInfo": {"name": "wizolt", "version": __version__},
@@ -121,7 +127,7 @@ class AcpServer:
             session.ensure_ownership()
             session.next_hints_available = False  # no chip UI over ACP; don't offer an invisible tool
             agent = Agent(session)
-            bridge = AcpBridge(self._connection, session.uid, agent)
+            bridge = AcpBridge(self._connection, session.uid, agent, elicitation=self._elicitation)
             if session.skills is not None:
                 await run_blocking(session.skills.reload)
             discovery = asyncio.ensure_future(self._discover_mcp(session))
@@ -145,15 +151,15 @@ class AcpServer:
             raise RpcError(INVALID_PARAMS, "Unknown session")
         if entry.agent.turn_active:
             raise RpcError(INVALID_REQUEST, "Session already has a turn in progress")
-        text = self._prompt_text(params.get("prompt") or [])
-        if text.startswith("/"):
-            return self._run_command(entry, text)
+        user_input = await self._prompt_input(entry.session, params.get("prompt") or [])
+        if str(user_input).startswith("/"):
+            return self._run_command(entry, str(user_input))
         entry.bridge.begin_turn()
         entry.turn = asyncio.current_task()
         answer = ""
         stop_reason = "end_turn"
         try:
-            answer = await entry.agent.run(UserInput(text))
+            answer = await entry.agent.run(user_input)
         except asyncio.CancelledError:
             stop_reason = "cancelled"
         except Exception as error:
@@ -164,13 +170,16 @@ class AcpServer:
         entry.bridge.finish_turn(answer)
         return {"stopReason": stop_reason}
 
-    @staticmethod
-    def _prompt_text(blocks: list) -> str:
+    async def _prompt_input(self, session: Session, blocks: list) -> UserInput:
         parts: list[str] = []
+        images: list[ImageRef] = []
         for block in blocks:
             kind = block.get("type")
             if kind == "text":
                 parts.append(str(block.get("text", "")))
+            elif kind == "image":
+                images.append(await self._load_image(session, block))
+                parts.append(IMAGE_MARKER)
             elif kind == "resource_link":
                 parts.append(f"[resource: {block.get('name', '')}]({block.get('uri', '')})")
             elif kind == "resource":
@@ -179,7 +188,33 @@ class AcpServer:
                     parts.append(str(resource["text"]))
             else:
                 raise RpcError(INVALID_PARAMS, f"Unsupported content block: {kind}")
-        return "\n\n".join(part for part in parts if part)
+        text = "\n\n".join(part for part in parts if part)
+        return UserInput(text, tuple(images))
+
+    async def _load_image(self, session: Session, block: dict) -> ImageRef:
+        """Decode an ACP image block into a stored session asset through a temporary file the
+        image pipeline inspects and copies; the returned ref owns no source path afterwards."""
+        data = block.get("data")
+        if not isinstance(data, str) or not data:
+            raise RpcError(INVALID_PARAMS, "image block requires base64 data")
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except ValueError as error:
+            raise RpcError(INVALID_PARAMS, "image block data is not valid base64") from error
+        path = await run_blocking(lambda: self._write_temp(raw))
+        try:
+            return await session.images.load(path)
+        except WizoltError as error:
+            raise RpcError(INVALID_PARAMS, str(error)) from error
+        finally:
+            await run_blocking(lambda: os.path.exists(path) and os.unlink(path))
+
+    @staticmethod
+    def _write_temp(raw: bytes) -> str:
+        fd, path = tempfile.mkstemp(prefix="acp-image-")
+        with os.fdopen(fd, "wb") as file:
+            file.write(raw)
+        return path
 
     def _load_config(self) -> tuple[Config, RuntimeSettings, CatalogRuntime]:
         data = ConfigFile.load(self._config_path)
@@ -224,7 +259,7 @@ class AcpServer:
         try:
             session.next_hints_available = False
             agent = Agent(session)
-            bridge = AcpBridge(self._connection, session.uid, agent)
+            bridge = AcpBridge(self._connection, session.uid, agent, elicitation=self._elicitation)
             discovery = asyncio.ensure_future(self._discover_mcp(session))
             await agent.start_session()
         except BaseException:

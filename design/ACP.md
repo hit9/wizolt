@@ -64,11 +64,10 @@ structured frontend uses them the same way.
   resolution and the persistence partition, so no `chdir` is needed and several sessions can
   share one process.
 - **Capabilities are declared, not assumed.** `loadSession` and `sessionCapabilities`
-  (`list`/`resume`/`close`) are advertised; prompts stay text-only. Approval modes, model switching
-  and a small command set are advertised; images, elicitation and client `fs`/`terminal` are
-  deferred, not silently half-done. Editor-provided
-  `mcpServers` are accepted and ignored: wizolt uses its own configured servers rather than merging
-  a second config model.
+  (`list`/`resume`/`close`) are advertised, plus image prompts, approval modes, model switching and a
+  small command set. Elicitation is used only when the client advertises it; client `fs`/`terminal`
+  stay deferred, not silently half-done. Editor-provided `mcpServers` are accepted and ignored:
+  wizolt uses its own configured servers rather than merging a second config model.
 - **Commands are ACP-native, not the CLI's.** The terminal command handlers need a `CommandLoop`
   (pickers, modals) that `ui/acp` must not import, so the server runs a small non-interactive set
   (`/model`, `/reason`, `/compact`) itself, invoked as a `/name args` prompt. The pure provider-override
@@ -76,6 +75,14 @@ structured frontend uses them the same way.
   frontends record a runtime switch identically and a later resume restores it. `/compact` sets the
   existing manual-compaction flag (spent at the next request) rather than duplicating the CLI's
   compaction stack. Modes map to the runtime `yolo` toggle the runner already reads per tool call.
+- **Images ride the existing pipeline.** An `image` block's base64 is decoded to a temporary file
+  that `ImageInputs.load` inspects and copies into the session's content-addressed assets; the prompt
+  becomes a `UserInput` with one marker per image, and `Agent.run` admits it as the terminal does. No
+  second image store.
+- **Ask maps to one elicitation form.** When the client advertises `elicitation`, `question_fn` sends
+  `elicitation/create` with a string property per question (an `enum` for choices); an accept returns
+  the answers, a decline or cancel returns `DISMISSED`, exactly the CLI's dismissal. Without the
+  capability the question is dismissed as before.
 - **History replay is structured, not terminal.** `session/load` streams the durable transcript
   back through `bridge.replay_history` — user/assistant chunks and tool cards paired with their
   stored results — reusing the same low-level helpers as `cli/resume.py` (image labels, reaction
@@ -100,5 +107,5 @@ releases its own lease before the error propagates.
 2. **Done:** session load/list/resume/close from the snapshot store; structured transcript replay.
 3. **Done:** approval modes (Default/YOLO), model switching as a `select` config option, and
    `/model` `/reason` `/compact` as `available_commands`. Plan updates from Note remain deferred.
-4. Elicitation for Ask; image prompts through `image.py`; client `fs`/`terminal` only with a
-   demonstrated need — wizolt does its own IO, so these stay optional.
+4. **Done:** image prompts through `image.py` and elicitation for Ask (when the client supports it).
+   Client `fs`/`terminal` remain deferred — wizolt does its own IO, so these stay optional.

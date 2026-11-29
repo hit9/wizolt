@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-- Add an Agent Client Protocol frontend: `wizolt acp` runs wizolt as an ACP agent over stdio, so editors such as Zed, T3 Code, JetBrains and Neovim can drive it. This first revision covers baseline chat with streamed answers and reasoning, a structured card per tool call, allow-once/reject approval in the editor, and cancel; image prompts and elicitation are not yet advertised. See [Editor integration](https://wizolt.readthedocs.io/acp.html).
+- Add an Agent Client Protocol frontend: `wizolt acp` runs wizolt as an ACP agent over stdio, so editors such as Zed, T3 Code, JetBrains and Neovim can drive it. This first revision covers baseline chat with streamed answers and reasoning, a structured card per tool call, allow-once/reject approval in the editor, and cancel; client file-system and terminal delegation are not yet advertised. See [Editor integration](https://wizolt.readthedocs.io/acp.html).
 - Add two protocol-neutral embedding seams to `UiHooks`: `on_tool_event` (a structured tool-call lifecycle) and `permission_request` (structured approval). Both default to `None`, so the terminal CLI is unchanged.
 - ACP session management: `session/list`, `session/load` (replays the saved transcript into the editor as structured updates), `session/resume` (restores context without replay) and `session/close`, backed by the snapshot store and its writable lease.
 - ACP modes and configuration: switch between Default (approve mutating tools) and YOLO from the editor, pick the active model through a config option, and run `/model`, `/reason` and `/compact` as prompt commands. The pure provider-override helpers (`record_provider_override`, `realign_reasoning`) moved to `session/overrides.py`, shared by the CLI and ACP.
+- ACP image prompts and elicitation: attach images (stored as session assets through the existing image pipeline), and answer an `Ask` question through the editor's elicitation form when the client supports it; a decline is the same dismissal as the terminal.
 
 ## 0.79.3 - 2026-11-24
 
