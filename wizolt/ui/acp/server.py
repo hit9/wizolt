@@ -3,8 +3,9 @@
 The server owns session assembly and the fixed shutdown order (stop new turns, cancel and await
 the active turn, close agent resources, release the lease). It drives `Agent.run` directly on the
 connection's loop -- the embedding boundary DESIGN.md describes -- and never imports the terminal
-stack. Capabilities are declared honestly: baseline chat, tools, approval and cancel, plus session
-load/list/resume/close; modes, images and client fs/terminal are not advertised.
+stack. Capabilities are declared honestly: baseline chat, tools, approval and cancel, session
+load/list/resume/close, approval modes, model switching and slash commands; images and client
+fs/terminal are not advertised.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from wizolt.config import Config, ConfigFile, RuntimeSettings
 from wizolt.image import UserInput
 from wizolt.providers.sync import CatalogRuntime
 from wizolt.session import SessionBusyError, SessionSnapshotStore
+from wizolt.session.overrides import realign_reasoning, record_provider_override
 from wizolt.ui.acp.bridge import AcpBridge
 from wizolt.ui.acp.transport import INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, Connection, RpcError
 
@@ -29,6 +31,18 @@ if TYPE_CHECKING:
     from wizolt.session import Session
 
 PROTOCOL_VERSION = 1
+
+# Approval modes map to the runtime yolo toggle; the runner reads it live on each tool call.
+_MODES = (
+    {"id": "default", "name": "Default", "description": "Approve mutating tools before they run"},
+    {"id": "yolo", "name": "YOLO", "description": "Auto-approve mutating tools"},
+)
+# The commands this frontend can run without a terminal picker; invoked as "/name args" prompts.
+_COMMANDS = (
+    {"name": "model", "description": "Switch the active model", "input": {"hint": "model name"}},
+    {"name": "reason", "description": "Set the reasoning effort", "input": {"hint": "effort level"}},
+    {"name": "compact", "description": "Compact the conversation context at the next turn"},
+)
 
 
 @dataclass
@@ -72,6 +86,10 @@ class AcpServer:
             return await self._restore_session(params, replay=False)
         if method == "session/close":
             return await self._session_close(params)
+        if method == "session/set_mode":
+            return self._session_set_mode(params)
+        if method == "session/set_config_option":
+            return self._session_set_config_option(params)
         raise RpcError(METHOD_NOT_FOUND, f"Method not found: {method}")
 
     def handle_notification(self, method: str, params: dict) -> None:
@@ -114,7 +132,8 @@ class AcpServer:
         self._sessions[session.uid] = _Entry(session, agent, bridge, discovery)
         # ACP passes mcpServers here; this revision uses wizolt's own configured servers, so the
         # list is accepted and ignored rather than silently merged into a different config model.
-        return {"sessionId": session.uid}
+        self._announce_commands(session.uid)
+        return {"sessionId": session.uid, "modes": self._modes_state(session), "configOptions": self._config_options(session)}
 
     async def _discover_mcp(self, session: Session) -> None:
         if session.mcp is not None:
@@ -127,6 +146,8 @@ class AcpServer:
         if entry.agent.turn_active:
             raise RpcError(INVALID_REQUEST, "Session already has a turn in progress")
         text = self._prompt_text(params.get("prompt") or [])
+        if text.startswith("/"):
+            return self._run_command(entry, text)
         entry.bridge.begin_turn()
         entry.turn = asyncio.current_task()
         answer = ""
@@ -212,7 +233,110 @@ class AcpServer:
         self._sessions[session.uid] = _Entry(session, agent, bridge, discovery)
         if replay:
             bridge.replay_history()
+        self._announce_commands(session.uid)
+        return {"modes": self._modes_state(session), "configOptions": self._config_options(session)}
+
+    def _modes_state(self, session: Session) -> dict:
+        return {
+            "currentModeId": "yolo" if session.settings.yolo else "default",
+            "availableModes": [dict(mode) for mode in _MODES],
+        }
+
+    def _config_options(self, session: Session) -> list[dict]:
+        provider = session.config.provider
+        models = [m for m in dict.fromkeys([*provider.available_models, provider.model]) if m]
+        return [
+            {
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": provider.model,
+                "options": [{"value": m, "name": m} for m in models],
+            }
+        ]
+
+    def _announce_commands(self, session_id: str) -> None:
+        assert self._connection is not None
+        self._connection.send_notification(
+            "session/update",
+            {"sessionId": session_id, "update": {"sessionUpdate": "available_commands_update", "availableCommands": [dict(c) for c in _COMMANDS]}},
+        )
+
+    def _announce_config(self, session: Session) -> None:
+        assert self._connection is not None
+        self._connection.send_notification(
+            "session/update",
+            {"sessionId": session.uid, "update": {"sessionUpdate": "config_option_update", "configOptions": self._config_options(session)}},
+        )
+
+    def _session_set_mode(self, params: dict) -> dict:
+        entry = self._sessions.get(str(params.get("sessionId", "")))
+        if entry is None:
+            raise RpcError(INVALID_PARAMS, "Unknown session")
+        mode_id = str(params.get("modeId", ""))
+        if mode_id not in {mode["id"] for mode in _MODES}:
+            raise RpcError(INVALID_PARAMS, f"Unknown mode: {mode_id}")
+        entry.session.settings.yolo = mode_id == "yolo"
+        assert self._connection is not None
+        self._connection.send_notification(
+            "session/update",
+            {"sessionId": entry.session.uid, "update": {"sessionUpdate": "current_mode_update", "currentModeId": mode_id}},
+        )
         return {}
+
+    def _session_set_config_option(self, params: dict) -> dict:
+        entry = self._sessions.get(str(params.get("sessionId", "")))
+        if entry is None:
+            raise RpcError(INVALID_PARAMS, "Unknown session")
+        config_id = str(params.get("configId", ""))
+        if config_id != "model":
+            raise RpcError(INVALID_PARAMS, f"Unknown config option: {config_id}")
+        value = params.get("value")
+        if not isinstance(value, str) or not value:
+            raise RpcError(INVALID_PARAMS, "model value must be a non-empty string")
+        self._set_model(entry.session, value)
+        self._announce_config(entry.session)
+        return {"configOptions": self._config_options(entry.session)}
+
+    def _set_model(self, session: Session, model: str) -> str:
+        provider = session.config.provider
+        provider.model = model
+        record_provider_override(session, "model", model)
+        lines = ["Set provider.model = " + model]
+        if realigned := realign_reasoning(session):
+            lines.append(realigned)
+        return "\n".join(lines)
+
+    def _set_reasoning(self, session: Session, value: str) -> str:
+        if not value:
+            return "Usage: /reason LEVEL"
+        choices = session.policy.reasoning_choices(session.config.provider)
+        if value not in choices:
+            return "Usage: /reason " + "|".join(choices)
+        session.config.provider.reasoning = value
+        record_provider_override(session, "reasoning", value)
+        return "Set provider.reasoning = " + value
+
+    def _run_command(self, entry: _Entry, text: str) -> dict:
+        name, _, args = text[1:].partition(" ")
+        name, args = name.strip(), args.strip()
+        session = entry.session
+        if name == "model":
+            if not args:
+                result = "Usage: /model MODEL"
+            else:
+                result = self._set_model(session, args)
+                self._announce_config(session)
+        elif name == "reason":
+            result = self._set_reasoning(session, args)
+        elif name == "compact":
+            session.context_compact_requested = True
+            result = "Compaction requested; it runs at the next turn."
+        else:
+            result = f"Unknown command: /{name}"
+        entry.bridge.message(result)
+        return {"stopReason": "end_turn"}
 
     async def _session_close(self, params: dict) -> dict:
         entry = self._sessions.pop(str(params.get("sessionId") or ""), None)

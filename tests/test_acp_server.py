@@ -250,3 +250,103 @@ async def test_load_unknown_session_is_invalid_params(tmp_path, monkeypatch):
         assert exc.value.code == -32602
     finally:
         await server.close()
+
+
+async def test_new_session_advertises_modes_model_and_commands(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    data = {"paths": {"data_dir": str(tmp_path / "data")}}
+    monkeypatch.setattr("wizolt.agent.lifecycle.ConfigFile.load", lambda path=None: data)
+    server = AcpServer(conn)
+    try:
+        result = await server.handle_request("session/new", {"cwd": str(tmp_path)})
+        modes = result["modes"]
+        assert modes["currentModeId"] == "default"
+        assert {m["id"] for m in modes["availableModes"]} == {"default", "yolo"}
+        model_option = result["configOptions"][0]
+        assert model_option["id"] == "model" and model_option["type"] == "select"
+        commands = updates(conn, "available_commands_update")
+        assert commands and {c["name"] for c in commands[0]["availableCommands"]} == {"model", "reason", "compact"}
+    finally:
+        await server.close()
+
+
+async def test_set_mode_toggles_yolo_and_notifies(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        assert server._sessions[sid].session.settings.yolo is False
+        await server.handle_request("session/set_mode", {"sessionId": sid, "modeId": "yolo"})
+        assert server._sessions[sid].session.settings.yolo is True
+        assert updates(conn, "current_mode_update")[-1]["currentModeId"] == "yolo"
+        await server.handle_request("session/set_mode", {"sessionId": sid, "modeId": "default"})
+        assert server._sessions[sid].session.settings.yolo is False
+    finally:
+        await server.close()
+
+
+async def test_set_mode_unknown_is_invalid_params(tmp_path, monkeypatch):
+    server, sid = await make_server(tmp_path, monkeypatch)
+    try:
+        with pytest.raises(Exception) as exc:
+            await server.handle_request("session/set_mode", {"sessionId": sid, "modeId": "nope"})
+        assert exc.value.code == -32602
+    finally:
+        await server.close()
+
+
+async def test_set_config_option_switches_model(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        result = await server.handle_request("session/set_config_option", {"sessionId": sid, "configId": "model", "value": "new-model"})
+        session = server._sessions[sid].session
+        assert session.config.provider.model == "new-model"
+        assert session.provider_overrides["providers"][session.config.active_provider]["model"] == "new-model"
+        assert result["configOptions"][0]["currentValue"] == "new-model"
+        assert updates(conn, "config_option_update")[-1]["configOptions"][0]["currentValue"] == "new-model"
+    finally:
+        await server.close()
+
+
+async def test_slash_model_command_switches_model(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        result = await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/model new-model"}]})
+        assert result == {"stopReason": "end_turn"}
+        assert server._sessions[sid].session.config.provider.model == "new-model"
+        assert "Set provider.model = new-model" in "".join(u["content"]["text"] for u in updates(conn, "agent_message_chunk"))
+    finally:
+        await server.close()
+
+
+async def test_slash_compact_requests_compaction(tmp_path, monkeypatch):
+    server, sid = await make_server(tmp_path, monkeypatch)
+    try:
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/compact"}]})
+        assert server._sessions[sid].session.context_compact_requested is True
+    finally:
+        await server.close()
+
+
+async def test_slash_reason_sets_effort(tmp_path, monkeypatch):
+    server, sid = await make_server(tmp_path, monkeypatch)
+    try:
+        session = server._sessions[sid].session
+        choices = session.policy.reasoning_choices(session.config.provider)
+        assert choices
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": f"/reason {choices[-1]}"}]})
+        assert session.config.provider.reasoning == choices[-1]
+    finally:
+        await server.close()
+
+
+async def test_unknown_slash_command_reports_without_a_turn(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        result = await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/nope"}]})
+        assert result == {"stopReason": "end_turn"}
+        assert "Unknown command: /nope" in "".join(u["content"]["text"] for u in updates(conn, "agent_message_chunk"))
+    finally:
+        await server.close()

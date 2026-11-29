@@ -46,6 +46,7 @@ from wizolt.providers.schema import CatalogSyncError
 from wizolt.providers.sync import CATALOG_URL
 from wizolt.sdk import Line
 from wizolt.session import Session, SessionBusyError, SessionEntry, SessionLease, SessionSnapshotStore
+from wizolt.session.overrides import realign_reasoning, record_provider_override
 from wizolt.ui.cli import appearance
 from wizolt.ui.cli.agents import agents_command
 from wizolt.ui.cli.modals import (
@@ -781,39 +782,12 @@ async def provider(loop: ModelSettingsHost, args: str) -> str:
     return provider_result + ("\n" + model_result if model_result else "")
 
 
-def record_provider_override(session: Session, field: str, value: str) -> None:
-    """Remember a runtime /provider /model /reason /api switch so a later --resume can restore it.
-
-    model/reasoning/api are keyed by the provider entry they applied to (the active one at the time
-    of the change); active_provider is global. url and key are never recorded, so the config file
-    stays the only home of credentials."""
-    if field == "active_provider":
-        session.provider_overrides["active_provider"] = value
-        return
-    session.provider_overrides.setdefault("providers", {}).setdefault(session.config.active_provider, {})[field] = value
-
-
-def realign_reasoning(loop: ModelSettingsHost) -> str:
-    """Move the stored effort onto the session model's scale, and say so when it moves.
-
-    The alternative to saying it is a request that silently sends something other than the effort
-    on screen, which is what this replaced. It happens where the scale changes underneath a stored
-    choice — switching entry or model — never per request."""
-    provider = loop.session.config.provider
-    aligned = loop.session.policy.normalized_reasoning(provider, provider.model)
-    if aligned == provider.reasoning:
-        return ""
-    previous, provider.reasoning = provider.reasoning, aligned
-    record_provider_override(loop.session, "reasoning", aligned)
-    return f"Reasoning {previous} is not offered by {provider.model}, using {aligned}"
-
-
 def set_provider(loop: ModelSettingsHost, name: str) -> str:
     if name not in loop.session.config.providers:
         return "Unknown provider: " + name
     loop.session.config.active_provider = name
     record_provider_override(loop.session, "active_provider", name)
-    return "\n".join(line for line in ("Set provider = " + name, realign_reasoning(loop)) if line)
+    return "\n".join(line for line in ("Set provider = " + name, realign_reasoning(loop.session)) if line)
 
 
 async def model(loop: ModelSettingsHost, args: str) -> str:
@@ -917,7 +891,7 @@ async def set_model(loop: ModelSettingsHost, model: str, *, back_to_model: bool 
         provider.reasoning = reasoning
         record_provider_override(loop.session, "reasoning", reasoning)
         lines.append("Set provider.reasoning = " + reasoning)
-    elif realigned := realign_reasoning(loop):
+    elif realigned := realign_reasoning(loop.session):
         lines.append(realigned)
     return "\n".join(lines)
 

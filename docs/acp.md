@@ -27,11 +27,15 @@ editor never needs the keys.
 - Cancel from the editor stops the turn.
 - List saved sessions and resume one: the editor can load a past session (its history replays
   into the window) or resume it without replay, and close it when done.
+- Switch approval mode (Default asks before a mutating tool; YOLO auto-approves) and pick the
+  active model from the editor.
+- A few prompt commands: `/model NAME`, `/reason LEVEL`, and `/compact` (compacts at the next turn).
 
 ## What it does not do yet
 
 - No image prompts.
-- No `/` commands; drive configuration from the terminal or the config file.
+- Only `/model`, `/reason` and `/compact` work as prompt commands; other configuration stays in
+  the terminal or the config file.
 - An `Ask` question from the model is dismissed: this client has no free-text prompt to answer it.
 - Approvals are allow-once or reject; there is no "always allow".
 - MCP servers come from your wizolt config. Servers the editor passes in are ignored.

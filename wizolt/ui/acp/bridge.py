@@ -71,6 +71,11 @@ class AcpBridge:
         if answer and not self._saw_output:
             self._chunk("agent_message_chunk", answer)
 
+    def message(self, text: str) -> None:
+        """A one-off agent message outside a streamed turn (a slash command's result)."""
+        if text:
+            self._chunk("agent_message_chunk", text)
+
     def _sink(self, _output: object) -> None:
         """The textual log has no reader here; the structured events carry the turn."""
 
