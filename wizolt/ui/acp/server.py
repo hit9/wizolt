@@ -53,6 +53,7 @@ _COMMANDS = (
     {"name": "language", "description": "Show or set the reply language", "input": {"hint": "language or auto"}},
     {"name": "set", "description": "Set a runtime config key", "input": {"hint": "KEY VALUE"}},
     {"name": "ps", "description": "List active background jobs"},
+    {"name": "mcp", "description": "MCP server status, or /mcp tools [server]"},
     {"name": "compact", "description": "Compact the conversation context at the next turn"},
 )
 
@@ -431,6 +432,17 @@ class AcpServer:
             return f"No active jobs ({len(session.jobs)} total)."
         return "Active jobs:\n" + "\n".join(f"{job.id} {job.status} {job.elapsed():.1f}s {job.command[:80]}" for job in running)
 
+    def _mcp_text(self, session: Session, args: str) -> str:
+        mcp = session.mcp
+        if mcp is None:
+            return "MCP not configured"
+        parts = args.split()
+        if not parts:
+            return mcp.render_server_status()
+        if parts[0] == "tools":
+            return mcp.render_tool_listing(parts[1] if len(parts) > 1 else None)
+        return "Try /mcp or /mcp tools [server]"
+
     async def _run_command(self, entry: _Entry, text: str) -> dict:
         name, _, args = text[1:].partition(" ")
         name, args = name.strip(), args.strip()
@@ -475,6 +487,8 @@ class AcpServer:
                 result = apply_set_value(session, args)
             elif name == "ps":
                 result = self._ps_text(session)
+            elif name == "mcp":
+                result = self._mcp_text(session, args)
             elif name == "status":
                 result = self._status_text(session)
             else:

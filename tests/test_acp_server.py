@@ -289,6 +289,7 @@ async def test_new_session_advertises_modes_model_and_commands(tmp_path, monkeyp
             "language",
             "set",
             "ps",
+            "mcp",
             "compact",
         }
     finally:
@@ -601,5 +602,16 @@ async def test_notice_uses_capability(tmp_path, monkeypatch):
         server._sessions[sid].bridge._image_notice(ImageRouteNotice(reason="text-only route"))
         notices = updates(conn, "notice")
         assert notices and notices[-1]["severity"] == "info"
+    finally:
+        await server.close()
+
+
+async def test_mcp_command_without_servers(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/mcp"}]})
+        text = "".join(u["content"]["text"] for u in updates(conn, "agent_message_chunk"))
+        assert "MCP not configured" in text or "MCP" in text
     finally:
         await server.close()

@@ -11,7 +11,7 @@
 - ACP steering: a `session/prompt` that arrives during an active turn is queued into the running turn (the terminal's typed-ahead path) instead of rejected; its response resolves when the turn ends.
 - ACP usage and plan updates: the editor receives `usage_update` (context tokens, from the same source as the status bar) at turn end and a `plan` checklist whenever a `Note` call completes. Read-only projections through the ACP bridge; terminal behavior is unchanged.
 - ACP selection and commands: model, provider, reasoning effort and API wire are now `select` config options (`session/set_config_option`), and the prompt command set grows to `/model`, `/provider`, `/reason`, `/api`, `/yolo`, `/strict`, `/status` and `/compact`. Picker-based terminal commands stay out.
-- ACP observability and approval: `session_info_update` (title via `/name`), capability-gated `notice` (image routing) and `compaction_update`, and an `allow_always` permission option remembered per tool for the session. New prompt commands `/name`, `/language`, `/set`, `/ps`; the `/set` key map and `apply_set_value` sank to `session/overrides.py`, shared with the CLI.
+- ACP observability and approval: `session_info_update` (title via `/name`), capability-gated `notice` (image routing) and `compaction_update`, and an `allow_always` permission option remembered per tool for the session. New prompt commands `/name`, `/language`, `/set`, `/ps`, `/mcp` (status or `tools`); the `/set` key map and `apply_set_value` sank to `session/overrides.py`, shared with the CLI.
 
 ## 0.79.3 - 2026-11-24
 

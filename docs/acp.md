@@ -31,15 +31,16 @@ editor never needs the keys.
 - Switch approval mode (Default asks before a mutating tool; YOLO auto-approves) and pick the
   model, provider, reasoning effort and API wire from the editor.
 - Prompt commands: `/model`, `/provider`, `/reason`, `/api`, `/yolo`, `/strict`, `/status`,
-  `/name`, `/language`, `/set`, `/ps`, and `/compact` (compacts at the next turn).
+  `/name`, `/language`, `/set`, `/ps`, `/mcp` (status or `tools`), and `/compact` (compacts at the
+  next turn).
 - Image prompts: attach an image and wizolt sees it, stored as a session asset.
 - The editor shows your context usage and the agent's plan (from `Note`) as it works, plus
   compaction progress and image-routing notices when the editor supports them.
 
 ## What it does not do yet
 
-- The terminal's picker-based commands (`/agents`, `/sessions`, `/mcp`, `/theme`, …) are not
-  exposed; use the editor's selectors above or the terminal for those.
+- The terminal's picker-based commands (`/agents`, `/sessions`, `/theme`, …) and MCP
+  connect/disconnect are not exposed; use the editor's selectors or the terminal for those.
 - An `Ask` question becomes a form you answer in the editor when the editor supports elicitation;
   otherwise it is dismissed.
 - MCP servers come from your wizolt config. Servers the editor passes in are ignored.
