@@ -113,3 +113,16 @@ releases its own lease before the error propagates.
    `/model` `/reason` `/compact` as `available_commands`. Plan updates from Note remain deferred.
 4. **Done:** image prompts through `image.py` and elicitation for Ask (when the client supports it).
    Client `fs`/`terminal` remain deferred — wizolt does its own IO, so these stay optional.
+
+## Deferred
+
+- **Next-turn queueing.** wizolt can hold an input for a fresh turn (`enqueue_user_input(next_turn=True)`,
+  which `claim_user_inputs` skips and the terminal loop drains after the current turn). Over ACP this
+  needs a client signal v1 does not standardize (a `_meta` extension, or v2's prompt-lifecycle) plus a
+  server drain that runs each held input as its own turn, resolving that prompt's response at its own
+  turn end — unlike steering, which joins the live turn. Low value before v2 (no real client triggers
+  it), so it waits for the standard rather than a private extension.
+- **Plan / usage / compaction / subagent updates** (`session/update` variants): Note→plan, token usage,
+  compaction progress and subagent progress are not surfaced yet.
+- **Client `fs`/`terminal` delegation**: route IO through the editor only on a demonstrated need.
+- **`authenticate`/`logout`, `session/delete`, audio/embeddedContext prompts**: not advertised.
