@@ -83,6 +83,10 @@ structured frontend uses them the same way.
   `elicitation/create` with a string property per question (an `enum` for choices); an accept returns
   the answers, a decline or cancel returns `DISMISSED`, exactly the CLI's dismissal. Without the
   capability the question is dismissed as before.
+- **Steering reuses the terminal queue.** v1's prompt turn is sequential, but a prompt that arrives
+  mid-turn is not rejected: it is enqueued via `session.enqueue_user_input` (the typed-ahead path the
+  engine claims at the next request boundary), and its response stays pending until the running turn
+  ends, carrying that turn's stop reason. Slash commands still run immediately, mid-turn or not.
 - **History replay is structured, not terminal.** `session/load` streams the durable transcript
   back through `bridge.replay_history` — user/assistant chunks and tool cards paired with their
   stored results — reusing the same low-level helpers as `cli/resume.py` (image labels, reaction

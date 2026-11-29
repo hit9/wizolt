@@ -25,6 +25,7 @@ editor never needs the keys.
 - Text prompts, streamed answers and reasoning, a card per tool call, and an approval prompt
   before a mutating tool runs.
 - Cancel from the editor stops the turn.
+- Send a follow-up while it is working: the message joins the running turn instead of being rejected.
 - List saved sessions and resume one: the editor can load a past session (its history replays
   into the window) or resume it without replay, and close it when done.
 - Switch approval mode (Default asks before a mutating tool; YOLO auto-approves) and pick the

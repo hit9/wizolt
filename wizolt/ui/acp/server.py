@@ -149,11 +149,19 @@ class AcpServer:
         entry = self._sessions.get(str(params.get("sessionId", "")))
         if entry is None:
             raise RpcError(INVALID_PARAMS, "Unknown session")
-        if entry.agent.turn_active:
-            raise RpcError(INVALID_REQUEST, "Session already has a turn in progress")
         user_input = await self._prompt_input(entry.session, params.get("prompt") or [])
-        if str(user_input).startswith("/"):
-            return self._run_command(entry, str(user_input))
+        text = str(user_input)
+        if text.startswith("/"):
+            return self._run_command(entry, text)
+        if entry.agent.turn_active:
+            # Steering: a prompt that arrives mid-turn joins the running turn as a queued follow-up
+            # (the terminal's typed-ahead path) rather than being rejected. Its response stays pending
+            # until that turn ends, then carries the turn's stop reason.
+            entry.session.enqueue_user_input(user_input)
+            turn = entry.turn
+            if turn is not None:
+                return await asyncio.shield(turn)
+            return {"stopReason": "end_turn"}
         entry.bridge.begin_turn()
         entry.turn = asyncio.current_task()
         answer = ""

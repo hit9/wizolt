@@ -416,3 +416,34 @@ async def test_elicitation_decline_dismisses_ask(tmp_path, monkeypatch):
         assert any("dismissed the question" in str(m.get("content")) for m in server._sessions[sid].session.messages)
     finally:
         await server.close()
+
+
+async def test_mid_turn_prompt_steers_the_running_turn(tmp_path, monkeypatch):
+    (tmp_path / "file.txt").write_text("contents")
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class SteerModel(FakeModel):
+        async def request(self, messages, tools=None, *, reason="normal"):
+            self.calls += 1
+            if self.calls == 1:
+                started.set()
+                await release.wait()
+                call = ToolCall("read-1", "Read", [{"path": "file.txt", "ranges": [[1, 0]]}], payload={"path": "file.txt"})
+                return {"role": "assistant", "content": ""}, [call], ""
+            return {"role": "assistant", "content": "done"}, [], "done"
+
+    try:
+        server._sessions[sid].agent.model = SteerModel([([], "")])
+        first = asyncio.ensure_future(server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "go"}]}))
+        await asyncio.wait_for(started.wait(), 2)
+        second = asyncio.ensure_future(server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "also this"}]}))
+        await asyncio.sleep(0)  # let the steering prompt enqueue before the turn resumes
+        release.set()
+        assert await asyncio.wait_for(first, 5) == {"stopReason": "end_turn"}
+        assert await asyncio.wait_for(second, 5) == {"stopReason": "end_turn"}
+        assert any("also this" in str(m.get("content")) for m in server._sessions[sid].session.messages)
+    finally:
+        await server.close()
