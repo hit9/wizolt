@@ -711,6 +711,20 @@ async def test_clean_expired_sessions_removes_old_files_and_latest(tmp_path):
     # The pointer named the expired session, and the emptied shard is pruned with it.
     assert not os.path.exists(project_dir(old))
 
+async def test_unremovable_assets_do_not_keep_an_expired_session_listed(tmp_path):
+    old = session_with_data_dir(tmp_path)
+    old.messages.append({"role": "user", "content": "old"})
+    await old.save_snapshot()
+    old.close()
+    path = Path(log_path(old))
+    path.with_suffix(".assets").touch()  # A damaged asset directory cannot be removed with rmtree.
+    stale_time = time.time() - 8 * 86400
+    os.utime(path, (stale_time, stale_time))
+
+    assert SessionSnapshotStore.clean_expired(old.config.data_dir, "", 7) == 1
+    assert not SessionSnapshotStore.list_sessions(old.config.data_dir, old.cwd)
+
+
 async def test_clean_expired_sessions_skips_current_session(tmp_path):
     s = session_with_data_dir(tmp_path)
     s.messages.append({"role": "user", "content": "current"})

@@ -102,7 +102,7 @@ structured frontend uses them the same way.
   `session/overrides.py` with the key map); `session_info_update` carries the title on `/name`.
 - **Read-only reports are shared, not duplicated.** `/skills`, `/config` and `/catalog status` call
   `ui/reports.py` (terminal-free); `markdown_table` sank to `ui/tables.py`. The terminal commands
-  delegate to the same cores, so editor and terminal render identical text. Mutating actions (skill
+  delegate to the same cores. Only the local terminal includes configured header values. Mutating actions (skill
   trust/reload, catalog sync) stay terminal-only.
 - **Remote discovery is on demand.** `/models` calls `model/discovery.py` (terminal-free, shared with
   the terminal picker). The model config option lists configured models only, so session start makes

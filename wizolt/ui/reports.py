@@ -87,10 +87,11 @@ def skills_listing(session: Session) -> str:
     return "\n".join(parts)
 
 
-def config_report(session: Session) -> str:
+def config_report(session: Session, *, show_header_values: bool = False) -> str:
     provider = session.config.provider
     resolved = session.policy.resolve(provider)
     compaction_effective = compaction_provider_config(session.config)
+    headers = [f"{name}: {value}" if show_header_values else name for name, value in sorted(provider.headers.items())]
     configured_builtin_tools = ", ".join(str(entry.get("type") or "?") for entry in provider.builtin_tools) or "(off)"
     builtin_issue = builtin_tools_issue(resolved, provider.builtin_tools)
     if not provider.builtin_tools:
@@ -125,7 +126,7 @@ def config_report(session: Session) -> str:
             f"provider.max_context_tokens: {provider.max_context_tokens or f'(inherit) {session.settings.max_context_tokens}'}",
             f"provider.strict_tools: {provider.strict_tools} (active {resolved.strict_tools_active})",
             f"provider.extra_body: {json.dumps(provider.extra_body, ensure_ascii=False, sort_keys=True) if provider.extra_body else '(off)'}",
-            f"provider.headers: {', '.join(sorted(provider.headers)) or '(none)'}",
+            f"provider.headers: {', '.join(headers) or '(none)'}",
             f"provider.omit_body: {', '.join(provider.omit_body) or '(none)'}",
             f"provider.builtin_tools: {configured_builtin_tools}",
             f"provider.resolved_builtin_tools: {resolved_builtin_tools}",

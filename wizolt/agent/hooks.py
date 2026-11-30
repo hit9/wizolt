@@ -13,7 +13,7 @@ the layer that reads them.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from wizolt.base import ApprovalView, ImageRouteNotice, ToolCall
@@ -84,13 +84,13 @@ class UiHooks:
     # -- ToolRunner and the tools it runs: the call-time seams.
     # Structured tool-call lifecycle (see ToolEvent). None reports nothing; the textual log
     # through output_fn is unaffected either way.
-    on_tool_event: Callable[[ToolEvent], None] | None = None
+    on_tool_event: Callable[[ToolEvent], None] | None = field(default=None, kw_only=True)
     # Structured approval: when set, confirm() asks this instead of drawing the typed/form
     # prompt. The third argument permits remembering the answer for future calls.
     # Called after shell-hook permissions are settled. Returns confirm()'s own contract,
     # (confirmed, refusal reason); a cancelled prompt is (False, ""). None keeps the interactive
     # prompt. The embedding owns unblocking its wait when the turn is cancelled.
-    permission_request: Callable[[ToolCall, Tool, bool], Awaitable[tuple[bool, str]]] | None = None
+    permission_request: Callable[[ToolCall, Tool, bool], Awaitable[tuple[bool, str]]] | None = field(default=None, kw_only=True)
     # A live one-line preview of a running command: start(budget) then output(stream, text).
     # None degrades to no preview.
     live_start: Callable[..., None] | None = None

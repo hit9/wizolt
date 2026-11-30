@@ -231,6 +231,13 @@ async def test_api_command_reports_when_no_wire_accepts_the_configured_builtin_t
     assert provider_config.builtin_tools == ({"type": "web_search"},)
 
 
+def test_config_shows_configured_provider_header_values(tmp_path):
+    command_loop = loop(tmp_path)
+    command_loop.session.config.provider.headers = {"x-tenant": "dev", "x-cache": "off"}
+
+    assert "provider.headers: x-cache: off, x-tenant: dev" in config(command_loop, "").splitlines()
+
+
 async def test_config_distinguishes_configured_and_active_builtin_tools(tmp_path):
     command_loop = loop(tmp_path)
     provider_config = command_loop.session.config.provider

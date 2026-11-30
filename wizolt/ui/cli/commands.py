@@ -243,7 +243,7 @@ def ps_command(loop: CommandLoop, args: str) -> str:
 
 
 def config(loop: CommandLoop, args: str) -> str:
-    return config_report(loop.session)
+    return config_report(loop.session, show_header_values=True)
 
 
 async def sessions_command(loop: CommandLoop, args: str) -> str | None:

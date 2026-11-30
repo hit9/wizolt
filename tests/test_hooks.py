@@ -61,6 +61,18 @@ def test_use_hooks_reshares_every_layer_and_leaks_nothing(tmp_path):
     assert fresh.on_tool_batch is None and fresh.question_fn is None
 
 
+def test_legacy_positional_live_preview_hooks_still_bind_to_preview():
+    def start():
+        pass
+
+    def output(stream, text):
+        pass
+
+    hooks = UiHooks(*([None] * 9), start, output)
+    assert (hooks.live_start, hooks.live_output) == (start, output)
+    assert hooks.on_tool_event is None and hooks.permission_request is None
+
+
 def test_a_headless_agent_reports_nothing(tmp_path):
     """No presenter wired means every hook is absent, which each layer reads as its own default."""
     assert all(getattr(UiHooks(), f.name) is None for f in dataclasses.fields(UiHooks))

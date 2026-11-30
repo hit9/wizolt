@@ -362,12 +362,17 @@ class SessionSnapshotStore:
 
     @classmethod
     def _remove_snapshot(cls, directory: str, uid: str) -> None:
-        with contextlib.suppress(FileNotFoundError):
+        cls._remove_sidecars(directory, uid, best_effort=False)
+        os.unlink(os.path.join(directory, uid + ".jsonl"))
+
+    @classmethod
+    def _remove_sidecars(cls, directory: str, uid: str, *, best_effort: bool) -> None:
+        ignored = OSError if best_effort else FileNotFoundError
+        with contextlib.suppress(ignored):
             shutil.rmtree(os.path.join(directory, uid + ".assets"))
         for suffix in (cls.META_SUFFIX, ".history"):
-            with contextlib.suppress(FileNotFoundError):
+            with contextlib.suppress(ignored):
                 os.unlink(os.path.join(directory, uid + suffix))
-        os.unlink(os.path.join(directory, uid + ".jsonl"))
 
     @classmethod
     def list_sessions(cls, data_dir: str, cwd: str = "", *, all_projects: bool = False) -> list[SessionEntry]:
@@ -487,7 +492,8 @@ class SessionSnapshotStore:
                                 expired = parent_expired
                             if not expired:
                                 continue
-                            cls._remove_snapshot(directory, uid)
+                            os.unlink(entry.path)
+                            cls._remove_sidecars(directory, uid, best_effort=True)
                             removed += 1
                             stale_latest = stale_latest or cls.read_latest(directory) == uid
                         except OSError:
