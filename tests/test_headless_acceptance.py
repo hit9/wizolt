@@ -1,0 +1,183 @@
+"""Headless acceptance: a plain script drives `wizolt run` over pipes -- no PTY, no ACP, no TUI.
+
+The real subprocess is started exactly as a bot would start it. The model's external boundary is
+a local stub chat-completions server (non-streaming), so the full turn -- approval, steering,
+question, result, resume in a second process -- runs deterministically without any provider API.
+"""
+
+import asyncio
+import json
+import signal
+import sys
+
+_PIPE = asyncio.subprocess.PIPE
+
+
+class StubModel:
+    """Scripted chat completions over localhost HTTP; records every request body it served."""
+
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.requests = []
+
+    async def handle(self, reader, writer):
+        await reader.readline()  # request line
+        headers = {}
+        while True:
+            line = await reader.readline()
+            if line in (b"\r\n", b"\n", b""):
+                break
+            name, _, value = line.decode().partition(":")
+            headers[name.lower()] = value.strip()
+        body = await reader.readexactly(int(headers.get("content-length", "0")))
+        self.requests.append(json.loads(body))
+        scripted = self.responses.pop(0) if self.responses else {"content": "(fallback)"}
+        message = {"role": "assistant", "content": scripted.get("content")}
+        if scripted.get("tool_calls"):
+            message["tool_calls"] = scripted["tool_calls"]
+        payload = {
+            "id": "chatcmpl-stub",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "stub-model",
+            "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls" if scripted.get("tool_calls") else "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+        data = json.dumps(payload).encode()
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + str(len(data)).encode() + b"\r\nConnection: close\r\n\r\n" + data)
+        await writer.drain()
+        writer.close()
+
+
+def tool_call(call_id, name, arguments):
+    return {"id": call_id, "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}
+
+
+async def read_event(proc, kind, timeout=30):
+    while True:
+        line = await asyncio.wait_for(proc.stdout.readline(), timeout)
+        assert line, f"EOF waiting for {kind}"
+        event = json.loads(line)
+        if event.get("event") == kind:
+            return event
+
+
+def send(proc, command):
+    proc.stdin.write((json.dumps(command) + "\n").encode())
+
+
+async def test_script_drives_a_full_turn_and_resumes(tmp_path):
+    stub = StubModel(
+        [
+            {"tool_calls": [tool_call("bash-1", "Bash", {"command": "sleep 0.6"})]},
+            {"tool_calls": [tool_call("ask-1", "Ask", {"questions": [{"question": "Proceed?", "choices": ["yes", "no"]}]})]},
+            {"content": "fixed it"},
+            {"content": "continued"},
+        ]
+    )
+    server = await asyncio.start_server(stub.handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        f'[paths]\ndata_dir = "{tmp_path / "data"}"\n'
+        f'[provider]\nurl = "http://127.0.0.1:{port}/v1"\nkey = "stub-key"\nmodel = "stub-model"\napi = "chat"\nstream = false\n'
+    )
+
+    async def start(*extra):
+        return await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "wizolt", "run", "--json", "--config", str(cfg), *extra,
+            stdin=_PIPE, stdout=_PIPE, stderr=_PIPE, cwd=str(tmp_path),
+        )
+
+    try:
+        proc = await start("fix the tests")
+        stderr1 = asyncio.create_task(proc.stderr.read())  # keep the pipe drained so diagnostics never block the child
+        session = await read_event(proc, "session")
+        sid = session["session_id"]
+        assert sid and session["resumed"] is False
+        turn = await read_event(proc, "turn_started")
+        await read_event(proc, "tool")  # bash-1 pending
+        approval = await read_event(proc, "question")
+        assert approval["kind"] == "permission"
+        assert approval["arguments"] == {"command": "sleep 0.6"}
+        send(proc, {"cmd": "answer", "question_id": approval["question_id"], "answers": ["allow"]})
+        # The bash sleep is running now: a correction joins the same turn.
+        send(proc, {"cmd": "steer", "turn_id": turn["turn_id"], "text": "also check lint"})
+        ack = await read_event(proc, "steer_ack")
+        assert ack["delivered"] is True
+        question = await read_event(proc, "question")
+        assert question["kind"] == "ask"
+        send(proc, {"cmd": "answer", "question_id": question["question_id"], "answers": ["yes"]})
+        completed = await read_event(proc, "turn_completed")
+        assert completed["stop_reason"] == "end_turn"
+        assert completed["result"] == "fixed it"
+        assert await asyncio.wait_for(proc.wait(), 15) == 0
+        await stderr1
+        assert len(stub.requests) == 3
+        assert "also check lint" in json.dumps(stub.requests[1])  # the steer reached the model inside the turn
+        assert "yes" in json.dumps(stub.requests[2])
+
+        # After the process exited, the same session id continues in a fresh process.
+        proc2 = await start("--resume", sid, "continue")
+        stderr2 = asyncio.create_task(proc2.stderr.read())
+        resumed = await read_event(proc2, "session")
+        assert resumed["session_id"] == sid and resumed["resumed"] is True
+        completed2 = await read_event(proc2, "turn_completed")
+        assert completed2["result"] == "continued"
+        assert await asyncio.wait_for(proc2.wait(), 15) == 0
+        await stderr2
+        assert "fixed it" in json.dumps(stub.requests[3])
+
+        listing = await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "wizolt", "sessions", "--json", "--config", str(cfg),
+            stdin=_PIPE, stdout=_PIPE, stderr=_PIPE, cwd=str(tmp_path),
+        )
+        out, _ = await asyncio.wait_for(listing.communicate(), 15)
+        assert sid in [entry["session_id"] for entry in json.loads(out)["sessions"]]
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+async def test_sigterm_settles_the_turn_and_leaves_it_resumable(tmp_path):
+    stub = StubModel(
+        [
+            {"tool_calls": [tool_call("bash-1", "Bash", {"command": "sleep 30"})]},
+            {"content": "after the signal"},
+        ]
+    )
+    server = await asyncio.start_server(stub.handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        f'[paths]\ndata_dir = "{tmp_path / "data"}"\n'
+        f'[provider]\nurl = "http://127.0.0.1:{port}/v1"\nkey = "stub-key"\nmodel = "stub-model"\napi = "chat"\nstream = false\n'
+    )
+
+    async def start(*extra):
+        return await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "wizolt", "run", "--json", "--yolo", "--config", str(cfg), *extra,
+            stdin=_PIPE, stdout=_PIPE, stderr=_PIPE, cwd=str(tmp_path),
+        )
+
+    try:
+        proc = await start("a long task")
+        stderr1 = asyncio.create_task(proc.stderr.read())
+        sid = (await read_event(proc, "session"))["session_id"]
+        await read_event(proc, "tool")  # the sleep is running
+        proc.send_signal(signal.SIGTERM)
+        completed = await read_event(proc, "turn_completed")
+        assert completed["stop_reason"] == "cancelled"
+        assert await asyncio.wait_for(proc.wait(), 15) == 0
+        await stderr1
+
+        # The lease was released: the same session continues in a fresh process.
+        proc2 = await start("--resume", sid, "continue")
+        stderr2 = asyncio.create_task(proc2.stderr.read())
+        assert (await read_event(proc2, "session"))["resumed"] is True
+        assert (await read_event(proc2, "turn_completed"))["result"] == "after the signal"
+        assert await asyncio.wait_for(proc2.wait(), 15) == 0
+        await stderr2
+    finally:
+        server.close()
+        await server.wait_closed()

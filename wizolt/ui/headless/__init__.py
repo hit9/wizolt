@@ -1,0 +1,77 @@
+"""The `wizolt run` / `wizolt sessions` frontend: headless, script-driven, no TTY.
+
+Dispatched before the interactive CLI loads, so a bot driving wizolt over pipes never imports
+the terminal stack. In `--json` mode stdout carries only JSONL events; diagnostics go to stderr.
+See design/HEADLESS.md for the wire contract.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import sys
+from datetime import UTC, datetime
+
+
+def main(argv: list[str] | None = None) -> int:
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    command, rest = arguments[0], arguments[1:]
+    parser = argparse.ArgumentParser(prog=f"wizolt {command}")
+    parser.add_argument("--config", default=None, help="Path to config TOML")
+    parser.add_argument("--json", action="store_true", help="Machine-readable JSON on stdout")
+    if command == "sessions":
+        parser.add_argument("--all", action="store_true", help="List sessions across all projects")
+        args = parser.parse_args(rest)
+        return _sessions(args.config, args.json, args.all)
+    parser.add_argument("--yolo", action="store_true", help="Skip confirmations for mutating tools")
+    parser.add_argument("--resume", default="", metavar="SESSION_ID", help="Continue a stored session by id")
+    parser.add_argument("prompt", nargs="?", default="", help="The task to run")
+    args = parser.parse_args(rest)
+    if not args.prompt.strip():
+        print("Error: a prompt is required", file=sys.stderr)
+        return 2
+    from wizolt.__main__ import configure_logging
+    from wizolt.base import ConfigError, WizoltError
+    from wizolt.session import SessionBusyError
+
+    configure_logging()
+    from wizolt.ui.headless.driver import HeadlessRun
+
+    run = HeadlessRun(args.prompt, config_path=args.config, yolo=args.yolo, resume=args.resume, json_mode=args.json)
+    try:
+        return asyncio.run(run.run())
+    except (ConfigError, WizoltError, SessionBusyError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+
+
+def _sessions(config_path: str | None, json_mode: bool, all_projects: bool) -> int:
+    from wizolt.base import ConfigError, WizoltError
+    from wizolt.config import Config, ConfigFile
+    from wizolt.session import SessionSnapshotStore
+
+    try:
+        data = ConfigFile.load(config_path)
+        data_dir = Config.data_dir_from(data)
+        cwd = "" if all_projects else os.getcwd()
+        entries = SessionSnapshotStore.list_sessions(data_dir, cwd, all_projects=all_projects)
+    except (ConfigError, WizoltError, OSError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    if json_mode:
+        sessions = [
+            {
+                "session_id": entry.uid,
+                "cwd": entry.cwd,
+                "title": entry.label(),
+                "updated_at": datetime.fromtimestamp(entry.updated_at, tz=UTC).isoformat(),
+            }
+            for entry in entries
+        ]
+        print(json.dumps({"sessions": sessions}, ensure_ascii=False))
+    else:
+        for entry in entries:
+            print(f"{entry.uid}  {entry.label()}")
+    return 0

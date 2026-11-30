@@ -97,7 +97,7 @@ dev = [
 ]
 
 [tool.setuptools]
-packages = ["wizolt", "wizolt.agent", "wizolt.ui", "wizolt.ui.cli", "wizolt.ui.acp", "wizolt.model", "wizolt.mcp", "wizolt.providers", "wizolt.session", "wizolt.skill", "wizolt.source", "wizolt.tools", "wizolt.ui.tui", "wizolt.utils", "wizolt.sdk", "wizolt.plugins"]
+packages = ["wizolt", "wizolt.agent", "wizolt.ui", "wizolt.ui.cli", "wizolt.ui.acp", "wizolt.ui.headless", "wizolt.model", "wizolt.mcp", "wizolt.providers", "wizolt.session", "wizolt.skill", "wizolt.source", "wizolt.tools", "wizolt.ui.tui", "wizolt.utils", "wizolt.sdk", "wizolt.plugins"]
 
 [tool.setuptools.package-data]
 wizolt = ["providers/catalog.json", "skill/builtin/*/*.md", "plugins/builtin/*.py"]

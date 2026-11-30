@@ -99,6 +99,7 @@ catalog
 agents
 mcp
 acp
+headless
 skills
 plugins
 hooks
