@@ -276,15 +276,14 @@ class _Redraw:
         return self
 
 
-def running_line(session: Session, call: ToolCall, d: ToolDisplay, batch_suffix: str = "", *, source: str | None = None) -> LogBlock:
+def running_line(session: Session, call: ToolCall, d: ToolDisplay, batch_suffix: str = "") -> LogBlock:
     """The call line drawn before a call runs (above a live preview, or while it blocks), in the
     record format in effect: the format's call row, so the settled record -- which then leaves its
-    own call row out -- reads as one record, not a builtin line over a formatted one. Without a
-    `source` it follows the format, as the settled record under it does."""
-    block = _running_line(session, call, d, batch_suffix, source)
-    if source is None:
-        d = replace(d)
-        block.redraw = _Redraw(session, call, block.items, lambda source: _running_line(session, call, d, batch_suffix, source))
+    own call row out -- reads as one record, not a builtin line over a formatted one. It follows
+    the format, as the settled record under it does."""
+    block = _running_line(session, call, d, batch_suffix, None)
+    d = replace(d)
+    block.redraw = _Redraw(session, call, block.items, lambda source: _running_line(session, call, d, batch_suffix, source))
     return block
 
 

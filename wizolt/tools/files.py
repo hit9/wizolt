@@ -43,6 +43,8 @@ class ReadTool(Tool):
         "large output is bounded; the truncation marker names the file holding the rest. Batch independent files in one call."
     )
     EXAMPLE = ('Batch files and ranges. Example: {"files":[{"path":"src/app.py","ranges":[[1,80],[120,180]]},{"path":"README.md","ranges":[[1,40]]}]}',)
+    # Per-call cache: confirmation, the call line and the read itself all ask for the same targets.
+    _targets: list[tuple[str, list[tuple[int, int]]]] | None = None
 
     @classmethod
     def arg_schema(cls) -> Json:
@@ -119,6 +121,8 @@ class ReadTool(Tool):
         return f"{start}:{end}"
 
     def targets(self) -> list[tuple[str, list[tuple[int, int]]]]:
+        if self._targets is not None:
+            return self._targets
         if not self.args:
             raise ToolError("Read requires at least one {path,ranges} object")
         targets = []
@@ -135,6 +139,7 @@ class ReadTool(Tool):
                 raise ToolError("Read requires non-empty ranges")
             ranges = [self.line_range(value, f"args[{index}].ranges") for value in raw_ranges]
             targets.append((self.session.resolve_path(path), ranges))
+        self._targets = targets
         return targets
 
     def read_one(self, path: str, ranges: list[tuple[int, int]]) -> ToolOutput:

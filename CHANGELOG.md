@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fix ACP `session/load` replay showing empty tool cards: the durable transcript strips tool bodies, so replay now reads the retained result text from the session; a call with no stored result replays as failed instead of completed.
+- ACP approval honors an `allow_always` answer even when the option was not offered (a client repeating its remembered choice); it is only remembered when the option was offered. Session deletion now removes the snapshot even when an assets directory or sidecar cannot be removed, matching the expiry sweep.
+- ACP frames are written as raw UTF-8 instead of `\uXXXX` escapes, roughly halving wire bytes for CJK text.
+- Request preparation is cheaper: `ProviderPolicy.resolve` memoizes its last result per policy instance (one request resolved the same entry about ten times), `Text.clean` skips the UTF-8 round trip for ASCII text, and `Read` computes its targets once per call. On Linux ARM64 / CPython 3.14.7, preparing a 1 MB request moved from 8.82 to 5.78 ms and ten headless turns without hooks from 29.36 to 13.63 ms; all 12 output digests matched and an isolated repeat found no terminal-projection regression. [Measurements](benchmarks/README.md#dev33-branch-review)
+- Remove dead code: two unused source-error constants, keyword parameters no caller passes (`Runner.finish(store=)`, `Runner.tool_message(artifact_path=)`, `Runner._run_in_executor(executor=)`, `ConfigFile.set_ui_value(overwrite=, expected=)`, `Presenters.render(context=)`, `running_line(source=)`, `choice_application(on_focus=)`) with their unreachable branches, and the `markdown_table` re-export left in `ui/render.py` after the move to `ui/tables.py`.
+
 ## 0.80.0 - 2026-11-29
 
 - Show effective tool arguments in ACP approval requests after plugin rewrites. Deliver interim and final assistant messages across mixed streaming modes, and let cancellation cleanup finish when an editor cancels again or closes the session.

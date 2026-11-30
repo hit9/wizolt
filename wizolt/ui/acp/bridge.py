@@ -222,9 +222,15 @@ class AcpBridge:
                     if call is None:
                         continue
                     self._announce_call(call)
-                    result = tool_results.get(call.id) or {}
+                    result = tool_results.get(call.id)
+                    if result is None:
+                        # Every settled call has a stored result; a missing one never settled.
+                        self._update(call.id, "failed")
+                        continue
                     status = "completed" if str(result.get("status") or "ok") == "ok" else "failed"
-                    output = str(result.get("content") or "")
+                    # The durable transcript strips tool bodies; the retained text lives in the
+                    # session under its result key. Older logs may still carry inline content.
+                    output = self._session.tool_results.get(str(result.get("result_key") or ""), "") or str(result.get("content") or "")
                     content_block = [{"type": "content", "content": {"type": "text", "text": output}}] if output else None
                     self._update(call.id, status, content_block)
 
@@ -286,8 +292,10 @@ class AcpBridge:
         outcome = (result or {}).get("outcome", {})
         if outcome.get("outcome") == "selected":
             option = outcome.get("optionId")
-            if remember and option == "allow_always":
-                self._always_allowed.add(call.name)
+            if option == "allow_always":
+                # A client may repeat its remembered choice even when the option was not offered.
+                if remember:
+                    self._always_allowed.add(call.name)
                 return True, ""
             if option == "allow":
                 return True, ""

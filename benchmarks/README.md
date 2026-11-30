@@ -9,6 +9,25 @@ document any retained cost. Update `baselines/` and this README's reference befo
 never accept a regression merely by replacing the baseline. If the environment or workload changed,
 remeasure the previous reference revision too so the comparison remains meaningful.
 
+## dev33 branch review
+
+The Linux ARM64 / CPython 3.14.7 suite measured `f15f52cd` and the dev33 working tree with nine
+samples per timing metric. All 12 output digests matched. Preparing a 1 MB request moved from
+8.82 to 5.78 ms, ten headless turns without hooks from 29.36 to 13.63 ms and with hooks from
+46.62 to 29.55 ms; twenty reads with hooks from 38.97 to 33.53 ms. The branch memoizes the last
+`ProviderPolicy.resolve` result on the policy instance, skips the UTF-8 round trip in
+`Text.clean` for ASCII text, and computes `Read` targets once per call.
+[Before](results/linux-arm64-py314-dev33-before.json) ·
+[After](results/linux-arm64-py314-dev33-after.json)
+
+The full comparison showed replay and first-frame medians up to 59% higher, on probes down to
+0.02 ms. An isolated repeat ran the replay and frame suites for four rounds in both orders, with
+both sources exported to the same local filesystem in the last two rounds. Across 28 samples per
+revision every millisecond-scale probe stayed within ±3.3% (first projection 102.98 vs 105.20 ms,
+first frame 156.37 vs 158.53 ms); the remaining percentages sit on sub-millisecond medians where
+they are timer noise. The initial gap did not repeat under controlled ordering.
+[Isolated repeat](results/linux-arm64-py314-dev33-replay-repeat.json)
+
 ## 0.80.0 release reference
 
 The [merged master reference](baselines/linux-arm64-py314-0.80.0.json) measures `84a1e250`

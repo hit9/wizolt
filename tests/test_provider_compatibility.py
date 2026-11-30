@@ -4,9 +4,11 @@ from catalog_harness import reasoning_choices, resolve
 from test_core_logic import session
 
 from wizolt.config import (
+    ModelOverride,
     ProviderConfig,
 )
 from wizolt.model import ModelClient
+from wizolt.providers.compat import bundled_policy
 
 
 @pytest.mark.parametrize("model", ("o3", "o4-mini", "gpt-5.6", "gpt-6-astra"))
@@ -17,6 +19,30 @@ def test_openai_compatibility_recognizes_reasoning_model_families(model):
 def test_openai_compatibility_leaves_non_reasoning_chat_models_off():
     provider = ProviderConfig(url="https://api.openai.com/v1", model="gpt-4o")
     assert resolve(provider).chat_reasoning == "off"
+
+
+def test_resolve_reuses_the_result_until_an_input_changes():
+    policy = bundled_policy()
+    provider = ProviderConfig(url="https://api.openai.com/v1", model="gpt-5", reasoning="max")
+    first = policy.resolve(provider)
+    assert policy.resolve(provider) is first  # unchanged inputs: the cached resolution
+    provider.model = "gpt-4o"
+    assert policy.resolve(provider).chat_reasoning == "off"
+    provider.model = "gpt-5"
+    assert policy.resolve(provider) is not first
+    assert policy.resolve(provider).reasoning_effort == first.reasoning_effort
+    provider.reasoning = "minimal"
+    assert policy.resolve(provider).reasoning_effort == "minimal"
+    provider.api = "chat"
+    assert policy.resolve(provider).api == "chat"
+
+
+def test_resolve_follows_declared_model_levels():
+    policy = bundled_policy()
+    provider = ProviderConfig(url="https://api.example.com/v1", model="custom-1", reasoning="high")
+    assert policy.resolve(provider).reasoning_effort == "high"  # unknown model: unconstrained
+    provider.model_overrides = (ModelOverride(match="custom-*", reasoning_levels=("low",)),)
+    assert policy.resolve(provider).reasoning_effort == "low"
 
 def test_openai_compatibility_limits_responses_reasoning_to_reasoning_models():
     reasoning = ProviderConfig(url="https://api.openai.com/v1", model="gpt-5", api="responses")

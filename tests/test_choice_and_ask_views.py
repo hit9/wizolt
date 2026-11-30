@@ -9,6 +9,7 @@ from prompt_toolkit.utils import get_cwidth
 import wizolt
 import wizolt.ui.markdown as markdown_module
 import wizolt.ui.render as render_module
+import wizolt.ui.tables as tables_module
 from wizolt.base import (
     SELECTION_BACK,
     SELECTION_FREE_TEXT,
@@ -265,7 +266,7 @@ def test_choice_view_budget_includes_the_terminal_row_after_the_legend():
 def test_markdown_table_with_empty_headings_is_a_key_value_list():
     console = markdown_module.markdown_console(60)
     with console.capture() as capture:
-        console.print(markdown_module.WizoltMarkdown(render_module.markdown_table(["", ""], [("model", "x"), ("steps", "200")])))
+        console.print(markdown_module.WizoltMarkdown(tables_module.markdown_table(["", ""], [("model", "x"), ("steps", "200")])))
     rows = [row.rstrip() for row in UiPrinter.SGR_RE.sub("", capture.get()).splitlines() if row.strip()]
     # No header row: a rounded outline bounds it instead, with no rule between the columns.
     assert rows == ["╭────────────╮", "│ model  x   │", "│ steps  200 │", "╰────────────╯"]

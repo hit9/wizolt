@@ -269,7 +269,8 @@ def drop_nulls(value: object) -> object:
 class Text:
     @staticmethod
     def clean(text: str) -> str:
-        return text.encode("utf-8", errors="replace").decode("utf-8")
+        # ASCII is already valid UTF-8; the round trip only repairs surrogates, so skip it.
+        return text if text.isascii() else text.encode("utf-8", errors="replace").decode("utf-8")
 
     @classmethod
     def value(cls, value: Any) -> Any:

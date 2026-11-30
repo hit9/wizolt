@@ -294,7 +294,7 @@ class ToolRunner:
         async with capacity:
             yield
 
-    async def _run_in_executor(self, invoke: Callable[[], _ResultT], tool: Tool | None = None, *, executor=None) -> _ResultT:
+    async def _run_in_executor(self, invoke: Callable[[], _ResultT], tool: Tool | None = None) -> _ResultT:
         """Run one synchronous tool body on a worker, and never abandon it.
 
         Cancelling the task that is waiting does not cancel the work: the worker keeps running,
@@ -306,7 +306,7 @@ class ToolRunner:
         loop = asyncio.get_running_loop()
         async with contextlib.AsyncExitStack() as stack:
             await stack.enter_async_context(self._bounded())
-            future = loop.run_in_executor(executor, invoke)
+            future = loop.run_in_executor(None, invoke)
             cancel_error: asyncio.CancelledError | None = None
             while not future.done():
                 try:
@@ -1016,14 +1016,13 @@ class ToolRunner:
         *,
         failed: bool = False,
         elapsed: float | None = None,
-        store: bool = True,
         turn_diff: TurnDiff | None = None,
         d: ToolDisplay | None = None,
     ) -> str:
         d = d or ToolDisplay()
         tool_class = TOOL_REGISTRY.get(call.name)
         tool_output = ToolOutput.of(output)
-        retain = not failed and store and (tool_class is None or tool_class.STORES_RESULT)
+        retain = not failed and (tool_class is None or tool_class.STORES_RESULT)
         key = ""
         bound = True
         artifact_path = ""
@@ -1153,13 +1152,12 @@ class ToolRunner:
         status: Literal["ok", "failed", "rejected"] = "ok",
         display: str | None = None,
         bound: bool = True,
-        artifact_path: str = "",
     ) -> str:
         head = "tool " + ((key + " ") if key else ("- " if status != "ok" else "")) + (display or tooloutput.short_call(self.session, call))
         rows = [head]
         if status != "ok":
             rows.append(f"status: {status}")
-        body = self.context.bound_output(output, path=artifact_path, budget=self.output_budget(call)).rstrip() if bound else output.rstrip()
+        body = self.context.bound_output(output, budget=self.output_budget(call)).rstrip() if bound else output.rstrip()
         rows.extend(["output:", body])
         return "\n".join(rows).strip()
 

@@ -231,12 +231,11 @@ async def choice_application(
     exclusive: bool = False,
     follow_transcript: bool = False,
     max_rows: int = 0,
-    on_focus: Callable[[str], None] | None = None,
     actions: dict[str, Callable[[str], Any]] | None = None,
     keys: str = ChoiceViewState.KEYS,
     preview_title: str = "",
 ) -> str | object | None:
-    """Preview focus changes; optional actions operate on the highlighted row without closing.
+    """Optional actions operate on the highlighted row without closing.
 
     Actions returning None keep the picker open; a result hands control back to its caller.
     Action keys remain query text during search and never operate on a disabled/absent row.
@@ -253,10 +252,7 @@ async def choice_application(
         if not state.searching and focused is not None and actions and action_key in actions:
             result = actions[action_key](focused)
             return TUI_MODAL_PENDING if result is None else result
-        result = state.handle_key(key, data)
-        if on_focus is not None and (landed := state.selected_choice()) is not None and landed != focused:
-            on_focus(landed)
-        return result
+        return state.handle_key(key, data)
 
     result = await loop.presentation.tui.show_modal(
         lambda: state.fragments(title, preview_fn, label_fn, keys=keys, preview_title=preview_title),

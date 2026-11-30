@@ -89,7 +89,7 @@ class Presenters:
         # Two matching presenters without a choice: builtin until the user picks one.
         return matching[0] if len(matching) == 1 else None
 
-    async def render(self, site: str, view: ToolCard | ToolSummary | ActivityStatus, *, context=None, timeout: float | None = None) -> Panel | None:
+    async def render(self, site: str, view: ToolCard | ToolSummary | ActivityStatus, *, timeout: float | None = None) -> Panel | None:
         """Present one view, or None when the builtin rendering applies. Never raises."""
         link = self.pick(site, view)
         if link is None or link.generation.failure(link.health):
@@ -107,7 +107,7 @@ class Presenters:
             # interceptors, and only one whose loop is blocked is retired by cancellation.
             async with asyncio.timeout(deadline):
                 raw = await link.generation.worker.request(
-                    "present", timeout=self.runtime.ACTION_TIMEOUT, site=site, view=data, context=asdict(context or self.runtime.facts())
+                    "present", timeout=self.runtime.ACTION_TIMEOUT, site=site, view=data, context=asdict(self.runtime.facts())
                 )
             panel = decode_panel(raw)
             Snapshot.check_panel(panel)

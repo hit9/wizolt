@@ -13,6 +13,7 @@ from wizolt.base import (
     ConfigError,
     ModelError,
     ModelUsage,
+    Text,
     ToolCall,
     drop_nulls,
 )
@@ -333,6 +334,12 @@ def test_context_cleans_surrogate_text(tmp_path):
 
     json.dumps(messages, ensure_ascii=False).encode("utf-8")
     assert "\udce5" not in str(messages)
+
+
+def test_text_clean_keeps_valid_text_and_repairs_surrogates():
+    assert Text.clean("plain ascii 123") == "plain ascii 123"
+    assert Text.clean("你好，世界") == "你好，世界"
+    assert Text.clean("bad \udce5 text") == "bad ? text"
 
 
 def _session_for(tmp_path, provider):

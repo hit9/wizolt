@@ -906,16 +906,12 @@ model = ""
         ConfigFile.set_ui_value(path, ("runtime",), key, value)
 
     @staticmethod
-    def set_ui_value(path: str, section: tuple[str, ...], key: str, value: str | bool | Json, *, overwrite: bool = True, expected: Json | None = None) -> None:
-        """Persist a selection; optional expected record prevents stale read/modify/write.
-
-        A changed record is left untouched when expected is supplied. This is for automatic
-        normalization; explicit user choices normally overwrite the selected value.
-        """
+    def set_ui_value(path: str, section: tuple[str, ...], key: str, value: str | bool | Json) -> None:
+        """Persist a selection, overwriting the selected value."""
         # Lock the stable sidecar, not the replaced inode. Separate processes must read
         # the latest document inside the transaction or one preference can erase another.
         with ConfigFile._write_lease(path):
-            ConfigFile._write_value(path, section, key, value, overwrite=overwrite, expected=expected)
+            ConfigFile._write_value(path, section, key, value)
 
     @staticmethod
     @contextlib.contextmanager
@@ -971,7 +967,7 @@ model = ""
         return table
 
     @staticmethod
-    def _write_value(path: str, section: tuple[str, ...], key: str, value: str | bool | Json, *, overwrite: bool, expected: Json | None) -> None:
+    def _write_value(path: str, section: tuple[str, ...], key: str, value: str | bool | Json) -> None:
         """Read and replace a complete document while the caller holds its write lease."""
         import tomlkit
 
@@ -979,10 +975,6 @@ model = ""
         with open(path, encoding="utf-8") as file:
             document = tomlkit.parse(file.read())
         table = ConfigFile._table(document, section, path)
-        if not overwrite and key in table:
-            return
-        if expected is not None and table.get(key) != expected:
-            return
         table[key] = value
         ConfigFile.write_atomic(path, tomlkit.dumps(document))
 

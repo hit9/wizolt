@@ -474,6 +474,7 @@ class ProviderPolicy:
         self._resolver = CompatibilityResolver(snapshot)
         self._engine = RequestRuleEngine(snapshot.defaults.thinking_budgets)
         self._effort_order = snapshot.defaults.effort_order
+        self._resolved: tuple[tuple[object, ...], ResolvedProvider] | None = None
 
     @property
     def effort_order(self) -> tuple[str, ...]:
@@ -575,6 +576,24 @@ class ProviderPolicy:
     def resolve(self, config: PolicyConfig) -> ResolvedProvider:
         """Fold explicit configuration and documented compatibility into one request policy."""
 
+        # One request resolves the same entry about ten times (image routing, schemas, the wire
+        # adapters). The outcome is fully determined by these inputs and this policy's snapshot,
+        # so keep the last one; a catalog sync replaces the policy instance itself.
+        key = (
+            str(getattr(config, "url", "")),
+            str(getattr(config, "model", "")),
+            str(getattr(config, "api", "auto")),
+            str(getattr(config, "chat_reasoning", "auto")),
+            getattr(config, "reasoning", "off"),
+            getattr(config, "strict_tools", False),
+            str(getattr(config, "reasoning_history", "auto")),
+            getattr(config, "max_tokens", 0),
+            config.declared_levels(),
+            config.declared_levels(str(getattr(config, "model", "")).lower()),
+        )
+        cached = self._resolved
+        if cached is not None and cached[0] == key:
+            return cached[1]
         url = str(getattr(config, "url", "")).rstrip("/").removesuffix("/chat/completions").removesuffix("/responses").removesuffix("/messages")
         host = (urlparse(url).hostname or "").lower()
         provider = self._resolver.provider_for_url(url)
@@ -647,7 +666,7 @@ class ProviderPolicy:
             catalog_max_tokens = 0
         output_max_tokens = configured_max_tokens or catalog_max_tokens
 
-        return ResolvedProvider(
+        resolved = ResolvedProvider(
             api=api,
             base_url=url,
             host=host,
@@ -666,6 +685,8 @@ class ProviderPolicy:
             output_max_tokens=output_max_tokens,
             headers=cast(Mapping[str, str], self._resolver.field_value(provider, model, "headers") or MappingProxyType({})),
         )
+        self._resolved = (key, resolved)
+        return resolved
 
     # -- request recipes ----------------------------------------------------
 

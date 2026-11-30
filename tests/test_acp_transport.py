@@ -68,6 +68,21 @@ async def test_request_response_roundtrip(monkeypatch):
         await harness.close()
 
 
+async def test_non_ascii_frames_stay_raw_utf8(monkeypatch):
+    async def on_request(method, params):
+        return {"text": params["text"]}
+
+    harness = await make_harness(monkeypatch, on_request, lambda *_: None)
+    try:
+        harness.feed({"jsonrpc": "2.0", "id": 1, "method": "echo", "params": {"text": "你好，世界"}})
+        line = await asyncio.wait_for(harness._reader.readline(), 3)
+        assert "你好，世界".encode() in line  # raw UTF-8 on the wire, not \uXXXX escapes
+        assert b"\\u" not in line
+        assert json.loads(line)["result"]["text"] == "你好，世界"
+    finally:
+        await harness.close()
+
+
 async def test_notification_dispatch_without_response(monkeypatch):
     seen = []
     harness = await make_harness(monkeypatch, lambda *_: None, lambda m, p: seen.append((m, p)))

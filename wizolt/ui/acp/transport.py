@@ -123,7 +123,9 @@ class Connection:
         assert self._write is not None
         while True:
             frame = await self._out.get()
-            data = json.dumps(frame, ensure_ascii=True) + "\n"
+            # Raw UTF-8: \uXXXX escapes triple the size of CJK text. dumps still escapes every
+            # control character, so a frame stays exactly one line.
+            data = json.dumps(frame, ensure_ascii=False) + "\n"
             self._write.write(data.encode("utf-8"))
 
     async def _read_loop(self) -> None:

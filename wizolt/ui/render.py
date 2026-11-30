@@ -45,7 +45,6 @@ from wizolt.base import (
 from wizolt.formats import clean, clip
 from wizolt.sdk import Line
 from wizolt.ui.bars import BarLayout, Value
-from wizolt.ui.tables import markdown_table as markdown_table  # noqa: PLC0414 - re-export for callers
 from wizolt.ui.themes import BUILTIN as NAMED_THEMES
 from wizolt.ui.themes import (
     CONTEXT_COLORS,

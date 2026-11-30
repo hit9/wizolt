@@ -362,16 +362,17 @@ class SessionSnapshotStore:
 
     @classmethod
     def _remove_snapshot(cls, directory: str, uid: str) -> None:
-        cls._remove_sidecars(directory, uid, best_effort=False)
+        cls._remove_sidecars(directory, uid)
         os.unlink(os.path.join(directory, uid + ".jsonl"))
 
     @classmethod
-    def _remove_sidecars(cls, directory: str, uid: str, *, best_effort: bool) -> None:
-        ignored = OSError if best_effort else FileNotFoundError
-        with contextlib.suppress(ignored):
+    def _remove_sidecars(cls, directory: str, uid: str) -> None:
+        # Best-effort, like expiry cleanup: a corrupt assets directory or an unreadable sidecar
+        # must not keep the snapshot itself from being removed.
+        with contextlib.suppress(OSError):
             shutil.rmtree(os.path.join(directory, uid + ".assets"))
         for suffix in (cls.META_SUFFIX, ".history"):
-            with contextlib.suppress(ignored):
+            with contextlib.suppress(OSError):
                 os.unlink(os.path.join(directory, uid + suffix))
 
     @classmethod
@@ -493,7 +494,7 @@ class SessionSnapshotStore:
                             if not expired:
                                 continue
                             os.unlink(entry.path)
-                            cls._remove_sidecars(directory, uid, best_effort=True)
+                            cls._remove_sidecars(directory, uid)
                             removed += 1
                             stale_latest = stale_latest or cls.read_latest(directory) == uid
                         except OSError:

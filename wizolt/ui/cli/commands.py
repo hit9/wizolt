@@ -58,8 +58,9 @@ from wizolt.ui.cli.modals import (
 )
 from wizolt.ui.cli.plugins import plugins_command
 from wizolt.ui.cli.status import StatusReport, StatusView
-from wizolt.ui.render import WidthDependent, markdown_table
+from wizolt.ui.render import WidthDependent
 from wizolt.ui.reports import catalog_status, config_report, skills_listing
+from wizolt.ui.tables import markdown_table
 from wizolt.ui.tui import InputMode
 
 if TYPE_CHECKING:

@@ -23,9 +23,7 @@ SOURCE_MISSING = "source missing"
 SOURCE_PATH_MISMATCH = "source path mismatch"
 SOURCE_RANGE_UNSEEN = "source range unseen"
 SOURCE_TARGET_CHANGED = "source target changed"
-SOURCE_TARGET_AMBIGUOUS = "source target ambiguous"
 SOURCE_TARGET_CONSUMED = "source target consumed"
-PLANNED_EDIT_STALE = "planned edit stale"
 
 # Producers that may mint source views.
 READ = "Read"

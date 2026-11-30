@@ -725,6 +725,19 @@ async def test_unremovable_assets_do_not_keep_an_expired_session_listed(tmp_path
     assert not SessionSnapshotStore.list_sessions(old.config.data_dir, old.cwd)
 
 
+async def test_delete_session_survives_unremovable_assets(tmp_path):
+    s = session_with_data_dir(tmp_path)
+    s.messages.append({"role": "user", "content": "bye"})
+    await s.save_snapshot()
+    s.close()
+    path = Path(log_path(s))
+    path.with_suffix(".assets").touch()  # A damaged asset directory cannot be removed with rmtree.
+
+    assert SessionSnapshotStore.delete_session(s.config.data_dir, s.uid) is True
+    assert not path.exists()
+    assert not SessionSnapshotStore.list_sessions(s.config.data_dir, s.cwd)
+
+
 async def test_clean_expired_sessions_skips_current_session(tmp_path):
     s = session_with_data_dir(tmp_path)
     s.messages.append({"role": "user", "content": "current"})

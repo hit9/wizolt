@@ -348,8 +348,27 @@ async def test_session_load_replays_transcript(tmp_path, monkeypatch):
         assert sid in server._sessions
         assert "read it" in [u["content"]["text"] for u in updates(conn, "user_message_chunk")]
         assert any(u["toolCallId"] == "read-1" for u in updates(conn, "tool_call"))
-        assert any(u["toolCallId"] == "read-1" and u["status"] == "completed" for u in updates(conn, "tool_call_update"))
+        settled = next(u for u in updates(conn, "tool_call_update") if u["toolCallId"] == "read-1" and u["status"] == "completed")
+        # The durable transcript strips tool bodies; replay must read the retained result text.
+        assert "contents here" in settled["content"][0]["content"]["text"]
         assert "done" in "".join(u["content"]["text"] for u in updates(conn, "agent_message_chunk"))
+    finally:
+        await server.close()
+
+
+async def test_load_marks_unsettled_calls_failed(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        session = server._sessions[sid].session
+        call = {"id": "read-x", "type": "function", "function": {"name": "Read", "arguments": '{"path": "f.txt"}'}}
+        session.messages.append({"role": "assistant", "content": "", "tool_calls": [call]})
+        await session.save_snapshot()
+        await server.handle_request("session/close", {"sessionId": sid})
+        conn.notifications.clear()
+        await server.handle_request("session/load", {"sessionId": sid, "cwd": str(tmp_path), "mcpServers": []})
+        settled = next(u for u in updates(conn, "tool_call_update") if u["toolCallId"] == "read-x")
+        assert settled["status"] == "failed"  # a call with no stored result never settled
     finally:
         await server.close()
 
@@ -698,7 +717,13 @@ async def test_allow_always_remembers_the_tool(tmp_path, monkeypatch):
         requests = [params for method, params in conn.requests if method == "session/request_permission"]
         assert len(requests) == 2
         assert {option["kind"] for option in requests[-1]["options"]} == {"allow_once", "reject_once"}
-        assert not (tmp_path / "c").exists()
+        # The client repeated allow_always although it was not offered; the user's allow choice
+        # is honored, but never remembered, so the hook forces a fresh prompt on the next call.
+        assert (tmp_path / "c").exists()
+        again = ToolCall("bash-4", "Bash", ["touch d"], payload={"command": "touch d"})
+        server._sessions[sid].agent.model = FakeModel([([again], ""), ([], "done")])
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "once more"}]})
+        assert len([m for m, _ in conn.requests if m == "session/request_permission"]) == 3
     finally:
         await server.close()
 
