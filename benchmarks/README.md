@@ -9,6 +9,23 @@ document any retained cost. Update `baselines/` and this README's reference befo
 never accept a regression merely by replacing the baseline. If the environment or workload changed,
 remeasure the previous reference revision too so the comparison remains meaningful.
 
+## Master reference after dev33
+
+The [merged master reference](baselines/linux-arm64-py314-master-dev33.json) measures `907360f3`
+(dev33 merged, working tree identical to the commit) against the
+[0.80.0 reference revision remeasured](results/linux-arm64-py314-before-master-dev33.json) at
+`84a1e250`, on the same Linux ARM64 / CPython 3.14.7 environment with nine samples per timing
+metric. All 12 output digests matched. Ten headless turns without hooks moved from 27.71 to
+14.01 ms and with hooks from 44.22 to 29.79 ms; preparing a 1 MB request from 7.73 to 5.75 ms.
+Retained memory in the two-width replay probe grew by 2,585 bytes. This is the reference for the
+next release.
+
+One median rose by more than 10%: `revisited_width_100_blocks`, 0.019 to 0.021 ms. That probe sits
+at the timer's noise floor, and the [isolated repeat](results/linux-arm64-py314-dev33-replay-repeat.json)
+under controlled ordering found no millisecond-scale replay or frame regression on this code.
+Startup and first-frame medians stayed under 7% and flipped sign between the two full comparisons
+(dev33 review and this one), so they are recorded as machine noise rather than a cost of the merge.
+
 ## dev33 branch review
 
 The Linux ARM64 / CPython 3.14.7 suite measured `f15f52cd` and the dev33 working tree with nine
