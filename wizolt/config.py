@@ -333,7 +333,7 @@ class RuntimeSettings:
     bash_wait_timeout: int = 10
     max_steps: int = 400
     max_context_tokens: int = DEFAULT_MAX_CONTEXT_TOKENS
-    session_retention_days: int = 7
+    session_retention_days: int = 60
     # Max read-only tool calls from one model batch to execute concurrently; 1 disables parallelism.
     max_parallel_tools: int = 4
     max_subagents: int = 3
@@ -360,7 +360,7 @@ class RuntimeSettings:
             max_parallel_tools=max(1, Config.int(runtime, "max_parallel_tools", 4)),
             max_subagents=cls.clean_max_subagents(Config.int(runtime, "max_subagents", 3)),
             bash_output_tokens=cls.clean_bash_output_tokens(Config.int(runtime, "bash_output_tokens", DEFAULT_BASH_OUTPUT_TOKENS)),
-            session_retention_days=max(0, Config.int(runtime, "session_retention_days", 7)),
+            session_retention_days=max(0, Config.int(runtime, "session_retention_days", 60)),
             yolo=yolo or Config.bool(runtime, "yolo", False),
             theme=theme or Config.str(runtime, "theme", "auto"),
             language=RuntimeSettings.clean_language(Config.str(runtime, "language", "auto")),

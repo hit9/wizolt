@@ -236,7 +236,7 @@ a local image with `ViewImage`.
 
 <span class="marker">Your work is saved automatically</span> — the conversation, edits, and diffs
 are tied to the project directory you started in, so an interrupted session picks up where it
-stopped. Sessions untouched for seven days are removed by default, swept in the background when
+stopped. Sessions untouched for sixty days are removed by default, swept in the background when
 wizolt starts; it reports how many it removed. Resuming a session resets its clock, so one you
 keep returning to is never removed. Set `runtime.session_retention_days = 0` to keep them
 indefinitely.

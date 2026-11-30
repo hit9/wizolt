@@ -690,13 +690,14 @@ async def test_jsonl_file_is_append_only(tmp_path):
     assert "tool_records" not in lines[2]
     assert "tool_results" not in lines[3]
 
-def test_runtime_session_retention_defaults_to_seven_days():
+def test_runtime_session_retention_defaults_to_sixty_days():
     settings = RuntimeSettings.from_dict({})
 
-    assert settings.session_retention_days == 7
+    assert settings.session_retention_days == 60
 
 async def test_clean_expired_sessions_removes_old_files_and_latest(tmp_path):
     s = session_with_data_dir(tmp_path)
+    s.settings.session_retention_days = 7  # the sweep window under test, independent of the default
     old = session_with_data_dir(tmp_path)
     old.messages.append({"role": "user", "content": "old"})
     await old.save_snapshot()
@@ -740,6 +741,7 @@ async def test_delete_session_survives_unremovable_assets(tmp_path):
 
 async def test_clean_expired_sessions_skips_current_session(tmp_path):
     s = session_with_data_dir(tmp_path)
+    s.settings.session_retention_days = 7
     s.messages.append({"role": "user", "content": "current"})
     await s.save_snapshot()
     path = log_path(s)
