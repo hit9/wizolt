@@ -9,6 +9,15 @@ document any retained cost. Update `baselines/` and this README's reference befo
 never accept a regression merely by replacing the baseline. If the environment or workload changed,
 remeasure the previous reference revision too so the comparison remains meaningful.
 
+## 0.80.0 release reference
+
+The [merged master reference](baselines/linux-arm64-py314-0.80.0.json) measures `84a1e250`
+against the [0.79.3 reference revision remeasured](results/linux-arm64-py314-before-0.80.0.json)
+at `08f5439a`. Both runs used Linux ARM64, CPython 3.14.7, the same dependencies and nine
+samples per timing metric. Median time to the first terminal prompt was 150.4 ms before and
+152.2 ms after the merge. All 12 output digests matched. No timing median increased by 10%
+or more. These workloads exercise the terminal and shared engine.
+
 ## ACP branch review
 
 The Linux ARM64 / CPython 3.14.7 suite measured local master at `bdbaa6bd`, the reviewed ACP

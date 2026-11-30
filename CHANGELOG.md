@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.80.0 - 2026-11-29
+
 - Show effective tool arguments in ACP approval requests after plugin rewrites. Deliver interim and final assistant messages across mixed streaming modes, and let cancellation cleanup finish when an editor cancels again or closes the session.
 
 - Fix ACP steering responses and late follow-ups over stdio, accept image-sized frames, and keep embedded resources from invoking prompt commands.
@@ -22,6 +24,8 @@
 - ACP `/models` discovers the provider's remote model listing on demand. The discovery core moved to a terminal-free `wizolt/model/discovery.py`, shared with the terminal `/model` picker; the model dropdown still lists configured models (no network at session start).
 - ACP subagents: a spawned child is announced via `subagent_update` on its parent and routes its own live events through a child bridge; child turns run through `Agent.run`. `AcpSubagents` wires the subagent group's existing `on_created`/`on_changed`/`on_archived`/`driver` seams, leaving the subagent core and the terminal unchanged.
 - ACP `session/delete` (advertised; rejects an open session) backed by a new `SessionSnapshotStore.delete_session`, and the `embeddedContext` prompt capability: embedded text/image resources and resource links are accepted in prompts.
+
+- Refresh the [release performance reference](https://github.com/hit9/wizolt/blob/v0.80.0/benchmarks/README.md#0800-release-reference) for the terminal and shared engine.
 
 ## 0.79.3 - 2026-11-24
 
