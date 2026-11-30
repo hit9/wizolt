@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show effective tool arguments in ACP approval requests after plugin rewrites. Deliver interim and final assistant messages across mixed streaming modes, and let cancellation cleanup finish when an editor cancels again or closes the session.
+
 - Fix ACP steering responses and late follow-ups over stdio, accept image-sized frames, and keep embedded resources from invoking prompt commands.
 - Honor per-call approval requirements, negotiate form and subagent support, and deliver non-streamed child answers. ACP configuration reports show header names. The terminal’s `/config` retains its configured header values.
 - Share ACP session startup and shutdown across new and restored sessions. Session deletion now takes the family lease and removes child logs, history and attachments. The startup retention sweep still expires the log when an attachment or sidecar cannot be removed. Persist editor model switches and manual compaction requests for saved sessions.

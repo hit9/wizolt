@@ -76,6 +76,13 @@ class _Entry:
     prompts: set[asyncio.Task] = field(default_factory=set)
     config_writes: set[asyncio.Task] = field(default_factory=set)
 
+    def cancel_prompts(self) -> None:
+        # A second cancellation can interrupt an async cleanup already unwinding.
+        tasks = self.prompts if self.turn is None else self.prompts | {self.turn}
+        for task in tasks:
+            if not task.cancelling():
+                task.cancel()
+
 
 class AcpSubagents:
     """Wire the subagent group's seams to ACP: announce each child on its parent, route the child's
@@ -163,10 +170,7 @@ class AcpServer:
         if method == "session/cancel":
             entry = self._sessions.get(str(params.get("sessionId", "")))
             if entry is not None:
-                for prompt in entry.prompts:
-                    prompt.cancel()
-                if entry.turn is not None:
-                    entry.turn.cancel()
+                entry.cancel_prompts()
         # `notifications/initialized` and any other notification need no response.
 
     def _initialize(self, params: dict) -> dict:
@@ -621,10 +625,8 @@ class AcpServer:
 
     async def _settle_entry(self, entry: _Entry) -> None:
         prompts = tuple(entry.prompts)
-        for prompt in prompts:
-            prompt.cancel()
+        entry.cancel_prompts()
         if entry.turn is not None:
-            entry.turn.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await entry.turn
         await asyncio.gather(*prompts, *entry.config_writes, return_exceptions=True)

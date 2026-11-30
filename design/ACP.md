@@ -53,9 +53,8 @@ structured frontend uses them the same way.
 
 - **The answer is streamed, with a fallback.** `on_stream("output")` becomes message chunks and
   `reasoning` becomes thought chunks; `output_done` is the CLI's internal promotion signal and is
-  ignored. When the provider does not stream, no chunk fires, so the bridge publishes the returned
-  answer once at turn end. The textual `output_fn`/`final_output_fn` are sinks — re-publishing the
-  answer there would duplicate the stream.
+  ignored. Each settled assistant message reaches the bridge through the engine's output callbacks.
+  It publishes any text still missing from that message's stream, including narration before tool calls.
 - **Closed cards are the bridge's job.** Cancellation settles unanswered calls into history
   without a runner event, so the bridge tracks announced-but-unsettled calls and closes any left
   open as `failed` when the turn ends. No spinner is stranded in the editor.

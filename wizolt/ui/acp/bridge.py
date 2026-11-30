@@ -2,8 +2,8 @@
 
 UiHooks reports become `session/update` notifications; the structured approval seam becomes a
 `session/request_permission` round-trip. Presentation only -- this never touches session state
-or the turn. Textual log output is dropped: the editor renders from the structured events, and
-the final answer arrives either streamed or as one chunk when the provider does not stream.
+or the turn. Tool logs render as structured events. Assistant messages stream when available;
+the engine publishes the settled text after each step.
 """
 
 from __future__ import annotations
@@ -55,7 +55,8 @@ class AcpBridge:
         # Tool calls announced but not yet settled, so a cancelled turn can close every card it
         # left open instead of stranding a spinner in the editor.
         self._open: dict[str, None] = {}
-        self._saw_output = False
+        self._streamed: list[str] = []
+        self._stream_ended = False
         hooks = agent.hooks
         hooks.on_stream = self._stream
         hooks.on_tool_event = self._tool_event
@@ -64,32 +65,31 @@ class AcpBridge:
         hooks.on_compaction = self._compaction_event
         self._elicitation = elicitation
         hooks.question_fn = self._question
-        agent.output_fn = self._sink
-        agent.final_output_fn = self._sink
+        agent.output_fn = self._publish_message
+        agent.final_output_fn = self._publish_message
         agent.tools.output_fn = self._sink
         agent.tools.input_fn = self._input
 
     async def run_turn(self, user_input: UserInput) -> None:
-        self._saw_output = False
-        self._open.clear()
-        answer = ""
         try:
-            answer = await self._agent.run(user_input)
+            await self._agent.run(user_input)
         finally:
-            self.finish_turn(answer)
+            self._streamed.clear()
+            for call_id in self._open:
+                self._update(call_id, "failed")
+            self._open.clear()
+            self._emit_usage()
 
-    def finish_turn(self, answer: str) -> None:
-        """Close any card the turn left open (cancellation settles calls into history without a
-        runner event), and publish the answer once if it never streamed."""
-        for call_id in tuple(self._open):
-            self._update(call_id, "failed")
-        self._open.clear()
-        if answer and not self._saw_output:
-            self._chunk("agent_message_chunk", answer)
-        self._emit_usage()
+    def _publish_message(self, text: str) -> None:
+        # The engine publishes each settled message, including text before a tool batch.
+        # Only this message's stream can have already delivered its text to the editor.
+        streamed = "".join(self._streamed).lstrip()
+        self._streamed.clear()
+        if streamed.rstrip() != text:
+            self.message(text.removeprefix(streamed))
 
     def message(self, text: str) -> None:
-        """A one-off agent message outside a streamed turn (a slash command's result)."""
+        """Publish text as an agent message chunk."""
         if text:
             self._chunk("agent_message_chunk", text)
 
@@ -137,10 +137,16 @@ class AcpBridge:
         self._connection.send_notification("session/update", {"sessionId": self._session_id, "update": update})
 
     def _stream(self, kind: str, delta: str) -> None:
+        if not kind:
+            self._stream_ended = True
         if not delta:
             return
         if kind == "output":
-            self._saw_output = True
+            if self._stream_ended:
+                # A retried wire request starts a fresh preview of the same message.
+                self._streamed.clear()
+                self._stream_ended = False
+            self._streamed.append(delta)
             self._chunk("agent_message_chunk", delta)
         elif kind == "reasoning":
             self._chunk("agent_thought_chunk", delta)
@@ -180,18 +186,16 @@ class AcpBridge:
                 self._emit_plan()
 
     def _announce_call(self, call: ToolCall) -> None:
-        raw_input = call.payload if isinstance(call.payload, dict) else {}
-        self._notify(
-            {
-                "sessionUpdate": "tool_call",
-                "toolCallId": call.id,
-                "title": tooloutput.short_call(self._session, call),
-                "kind": _KINDS.get(call.name, "other"),
-                "status": "pending",
-                "locations": [{"path": self._session.resolve_path(path)} for path in call.paths()],
-                "rawInput": raw_input,
-            }
-        )
+        self._notify({"sessionUpdate": "tool_call", "status": "pending", **self._call_details(call)})
+
+    def _call_details(self, call: ToolCall) -> dict:
+        return {
+            "toolCallId": call.id,
+            "title": tooloutput.short_call(self._session, call),
+            "kind": _KINDS.get(call.name, "other"),
+            "locations": [{"path": self._session.resolve_path(path)} for path in call.paths()],
+            "rawInput": call.payload if isinstance(call.payload, dict) else {},
+        }
 
     def replay_history(self) -> None:
         """Stream the durable transcript back as session/update -- the structured counterpart of
@@ -274,7 +278,8 @@ class AcpBridge:
         if remember:
             options.append({"optionId": "allow_always", "name": "Always allow", "kind": "allow_always"})
         options.append({"optionId": "reject", "name": "Reject", "kind": "reject_once"})
-        card: dict = {"toolCallId": call.id}
+        # Interceptors may have rewritten the arguments since the pending announcement.
+        card = self._call_details(call)
         if view := tool.approval_view():
             card["content"] = [{"type": "content", "content": {"type": "text", "text": view.text}}]
         result = await self._connection.request("session/request_permission", {"sessionId": self._session_id, "toolCall": card, "options": options})

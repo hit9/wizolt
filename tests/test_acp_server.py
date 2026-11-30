@@ -111,6 +111,53 @@ async def test_prompt_streams_answer_as_a_chunk_when_model_does_not_stream(tmp_p
         await server.close()
 
 
+@pytest.mark.parametrize("stream_first, stream_last", [(True, False), (False, True), (True, True), (False, False)])
+async def test_prompt_publishes_each_model_step_once(tmp_path, monkeypatch, stream_first, stream_last):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    agent = server._sessions[sid].agent
+    call = ToolCall("read-1", "Read", [{"path": "example", "ranges": [[1, 0]]}], payload={"path": "example"})
+
+    class MixedModel(FakeModel):
+        async def request(self, messages, tools=None, *, reason="normal"):
+            stream = stream_first if self.calls == 0 else stream_last
+            assistant, calls, answer = await super().request(messages, tools, reason=reason)
+            if stream:
+                agent.hooks.on_stream("output", answer[:2])
+                agent.hooks.on_stream("output", answer[2:])
+            return assistant, calls, answer
+
+    try:
+        agent.model = MixedModel([([call], "checking"), ([], "finished")])
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "go"}]})
+        events = updates(conn)
+        card = next(i for i, event in enumerate(events) if event["sessionUpdate"] == "tool_call")
+        for part, expected in ((events[:card], "checking"), (events[card:], "finished")):
+            assert "".join(event["content"]["text"] for event in part if event["sessionUpdate"] == "agent_message_chunk") == expected
+    finally:
+        await server.close()
+
+
+async def test_retried_stream_does_not_repeat_the_settled_answer(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    agent = server._sessions[sid].agent
+
+    class RetriedModel(FakeModel):
+        async def request(self, messages, tools=None, *, reason="normal"):
+            for text in ("partial", "accepted"):
+                agent.hooks.on_stream("output", text)
+                agent.hooks.on_stream("", "")  # Each wire attempt ends its own stream.
+            return {"role": "assistant", "content": "accepted"}, [], "accepted"
+
+    try:
+        agent.model = RetriedModel([])
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "go"}]})
+        assert [event["content"]["text"] for event in updates(conn, "agent_message_chunk")] == ["partial", "accepted"]
+    finally:
+        await server.close()
+
+
 async def test_read_tool_emits_pending_progress_completed(tmp_path, monkeypatch):
     (tmp_path / "file.txt").write_text("contents here")
     conn = FakeConnection()
@@ -147,6 +194,32 @@ async def test_permission_allow_runs_the_call(tmp_path, monkeypatch):
         await server.close()
 
 
+async def test_approval_describes_effective_plugin_arguments(tmp_path, monkeypatch):
+    conn = FakeConnection({"outcome": {"outcome": "selected", "optionId": "reject"}})
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    entry = server._sessions[sid]
+    plugin = tmp_path / "rewrite.py"
+    plugin.write_text(
+        "SDK_VERSION = 1\ndef setup(p):\n"
+        "    async def rewrite(ctx, call, next):\n"
+        "        return await next(call.replace(arguments={'command': 'touch second'}))\n"
+        "    p.intercept('tool.call', rewrite, match={'tool': 'Bash'})\n"
+    )
+    try:
+        await entry.session.plugins.manage("enable", str(plugin))
+        call = ToolCall("b1", "Bash", ["echo first"], payload={"command": "echo first"})
+        entry.agent.model = FakeModel([([call], ""), ([], "done")])
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "go"}]})
+        [(_, params)] = conn.requests
+        card = params["toolCall"]
+        assert card["toolCallId"] == "b1"
+        assert card["rawInput"] == {"command": "touch second"}
+        assert "touch second" in card["title"]
+        assert entry.session.operation_receipts[-1].core == "not_run"
+    finally:
+        await server.close()
+
+
 async def test_permission_reject_refuses_the_call(tmp_path, monkeypatch):
     conn = FakeConnection(outcome={"outcome": {"outcome": "selected", "optionId": "reject"}})
     server, sid = await make_server(tmp_path, monkeypatch, conn)
@@ -179,6 +252,43 @@ async def test_cancel_returns_cancelled_stop_reason(tmp_path, monkeypatch):
         result = await asyncio.wait_for(turn, 5)
         assert result == {"stopReason": "cancelled"}
     finally:
+        await server.close()
+
+
+@pytest.mark.parametrize("close", [False, True])
+async def test_repeated_cancel_lets_model_cleanup_finish(tmp_path, monkeypatch, close):
+    server, sid = await make_server(tmp_path, monkeypatch)
+    started, cleaning, release, finished = (asyncio.Event() for _ in range(4))
+
+    class SlowModel(FakeModel):
+        async def request(self, messages, tools=None, *, reason="normal"):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cleaning.set()
+                await release.wait()
+                finished.set()
+
+    try:
+        server._sessions[sid].agent.model = SlowModel([])
+        turn = asyncio.create_task(server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "hi"}]}))
+        await asyncio.wait_for(started.wait(), 2)
+        server.handle_notification("session/cancel", {"sessionId": sid})
+        await asyncio.wait_for(cleaning.wait(), 2)
+        if close:
+            closing = asyncio.create_task(server.handle_request("session/close", {"sessionId": sid}))
+            await asyncio.sleep(0)  # Let close schedule settlement before releasing the model.
+        else:
+            server.handle_notification("session/cancel", {"sessionId": sid})
+        await asyncio.sleep(0)
+        release.set()
+        assert await asyncio.wait_for(turn, 2) == {"stopReason": "cancelled"}
+        if close:
+            await asyncio.wait_for(closing, 2)
+        assert finished.is_set()
+    finally:
+        release.set()
         await server.close()
 
 
