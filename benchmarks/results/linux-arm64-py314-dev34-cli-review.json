@@ -1,0 +1,40 @@
+{
+  "workload": "One new wizolt run --json subprocess through exit with stdin held open, a fresh project and one localhost StubModel reply (tests/test_headless_acceptance.py). One warm-up per revision, then nine alternating pairs from local temporary source copies.",
+  "system": "Linux",
+  "machine": "aarch64",
+  "python": "3.14.7",
+  "before_revision": "7d631eac8b8b549a0110a904dd239090bea8aae1",
+  "after_file_sha256": {
+    "wizolt/image.py": "74cae2926e0587f703e6cf536edd182e7706c76e6ddcb507aa42f0e247e226e7",
+    "wizolt/ui/headless/driver.py": "4b3b3e6c33ed5d3940794e8fce0139065d636afcbfc63ffa2ae99e01721adf92",
+    "wizolt/ui/headless/stdio.py": "d8665b160f3d44c80a2d8a351d72c789ffd258ca7ce0ac35387d773eb32331cc"
+  },
+  "samples_ms": {
+    "before": [
+      634.073,
+      636.181,
+      616.529,
+      657.318,
+      655.184,
+      651.894,
+      626.835,
+      647.009,
+      623.914
+    ],
+    "after": [
+      644.911,
+      615.62,
+      639.072,
+      625.863,
+      647.45,
+      625.729,
+      638.523,
+      624.556,
+      645.342
+    ]
+  },
+  "median_ms": {
+    "before": 636.181,
+    "after": 638.523
+  }
+}

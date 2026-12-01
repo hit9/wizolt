@@ -141,6 +141,28 @@ async def test_late_steer_never_starts_a_new_turn(tmp_path, monkeypatch):
     assert harness.model.calls == 1
 
 
+async def test_text_steered_during_final_request_reaches_next_request_verbatim(tmp_path, monkeypatch):
+    requested, release = asyncio.Event(), asyncio.Event()
+    request = FakeModel.request
+
+    async def wait_for_steer(self, *args, **kwargs):
+        requested.set()
+        await release.wait()
+        return await request(self, *args, **kwargs)
+
+    monkeypatch.setattr(FakeModel, "request", wait_for_steer)
+    harness = await make_run(monkeypatch, tmp_path, [([], "first"), ([], "second")])
+    turn = await harness.event("turn_started")
+    await asyncio.wait_for(requested.wait(), 5)
+    text = "explain the literal characters \ufffc and \ufffb"
+    harness.send({"cmd": "steer", "turn_id": turn["turn_id"], "id": "s", "text": text})
+    assert (await harness.event("input_accepted"))["id"] == "s"
+    release.set()
+    assert (await harness.event("turn_completed"))["result"] == "second"
+    await harness.finish()
+    assert any(m.get("content") == text for m in harness.model.seen[1])
+
+
 async def test_permission_allow_runs_the_tool(tmp_path, monkeypatch):
     harness = await make_run(monkeypatch, tmp_path, [([bash_call("touch allowed")], ""), ([], "done")])
     question = await harness.event("question")

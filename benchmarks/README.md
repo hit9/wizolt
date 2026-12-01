@@ -11,6 +11,11 @@ remeasure the previous reference revision too so the comparison remains meaningf
 
 ## dev34 branch review
 
+The [CLI subprocess comparison](results/linux-arm64-py314-dev34-cli-review.json) measures one
+fresh `wizolt run --json` through exit with stdin held open and a localhost model reply.
+On Linux ARM64 with CPython 3.14.7, the medians across nine paired runs were 636.2 ms at
+`7d631eac` and 638.5 ms with the stdio and text-input fixes.
+
 The [local master](results/linux-arm64-py314-dev34-master.json) at `cffc6468` and the
 [reviewed tree](results/linux-arm64-py314-dev34-review.json) over `9a01c6b2` ran the same
 workloads on Linux ARM64 with CPython 3.14.7 and nine samples per timing metric.

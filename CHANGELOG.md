@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Headless runs preserve the caller’s terminal blocking mode and accept literal Unicode attachment markers in text. A disconnected stdout pipe now interrupts a pending run and releases its session for resume.
+
 - Headless runs accept `--prompt-file PATH`, show a pending reply template on malformed stdin and return exit code 1 with `stop_reason: "step_limit"` at the agent step limit. Terminal turn events include the last main request model and wire, per-run usage and cumulative session usage.
 
 - Headless JSONL inputs accept caller IDs and return replayable delivery receipts. Ask validates the whole batch before resuming. Approval clients must now send `cmd: "permission"` with `decision: "allow"` or `"reject"`.
@@ -17,9 +19,9 @@
 - Fix ACP `session/load` replay showing empty tool cards: the durable transcript strips tool bodies, so replay now reads the retained result text from the session; a call with no stored result replays as failed instead of completed.
 - ACP approval honors an `allow_always` answer even when the option was not offered (a client repeating its remembered choice); it is only remembered when the option was offered. Session deletion now removes the snapshot even when an assets directory or sidecar cannot be removed, matching the expiry sweep.
 - ACP frames are written as raw UTF-8 instead of `\uXXXX` escapes, roughly halving wire bytes for CJK text.
-- Request preparation is cheaper: `ProviderPolicy.resolve` memoizes its last result per policy instance (one request resolved the same entry about ten times), `Text.clean` skips the UTF-8 round trip for ASCII text, and `Read` computes its targets once per call. On Linux ARM64 / CPython 3.14.7, preparing a 1 MB request moved from 8.82 to 5.78 ms and ten headless turns without hooks from 29.36 to 13.63 ms; all 12 output digests matched and an isolated repeat found no terminal-projection regression. [Measurements](benchmarks/README.md#dev33-branch-review)
+- Request preparation is cheaper: `ProviderPolicy.resolve` memoizes its last result per policy instance (one request resolved the same entry about ten times), `Text.clean` skips the UTF-8 round trip for ASCII text, and `Read` computes its targets once per call. On Linux ARM64 / CPython 3.14.7, preparing a 1 MB request moved from 8.82 to 5.78 ms and ten headless turns without hooks from 29.36 to 13.63 ms; all 12 output digests matched and an isolated repeat found no terminal-projection regression. [Measurements](https://github.com/hit9/wizolt/blob/master/benchmarks/README.md#dev33-branch-review)
 - Remove dead code: two unused source-error constants, keyword parameters no caller passes (`Runner.finish(store=)`, `Runner.tool_message(artifact_path=)`, `Runner._run_in_executor(executor=)`, `ConfigFile.set_ui_value(overwrite=, expected=)`, `Presenters.render(context=)`, `running_line(source=)`, `choice_application(on_focus=)`) with their unreachable branches, and the `markdown_table` re-export left in `ui/render.py` after the move to `ui/tables.py`.
-- Update the [master performance reference](benchmarks/README.md#master-reference-after-dev33) after merging dev33, remeasuring the 0.80.0 reference revision on the same environment: ten headless turns without hooks 27.71 → 14.01 ms, preparing a 1 MB request 7.73 → 5.75 ms, all 12 output digests matched; the only >10% median rise is a sub-millisecond probe at the timer's noise floor.
+- Update the [master performance reference](https://github.com/hit9/wizolt/blob/master/benchmarks/README.md#master-reference-after-dev33) after merging dev33, remeasuring the 0.80.0 reference revision on the same environment: ten headless turns without hooks 27.71 → 14.01 ms, preparing a 1 MB request 7.73 → 5.75 ms, all 12 output digests matched; the only >10% median rise is a sub-millisecond probe at the timer's noise floor.
 
 ## 0.80.0 - 2026-11-29
 

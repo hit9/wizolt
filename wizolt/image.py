@@ -284,9 +284,10 @@ class ImageInputs:
         return UserInput(str(value), tuple(self._store(image) for image in value.images), value.pastes)
 
     def message(self, value: str | UserInput) -> Json:
+        # Plain text can contain literal object-replacement characters copied from a document.
+        if not isinstance(value, UserInput) or not (value.images or value.pastes):
+            return {"role": "user", "content": str(value)}
         stored = self.prepare(value)
-        if not stored.images and not stored.pastes:
-            return {"role": "user", "content": str(stored)}
         message: Json = {"role": "user", "content": stored.model_text()}
         if stored.images:
             self.retained_refs.difference_update(image.ref for image in stored.images)

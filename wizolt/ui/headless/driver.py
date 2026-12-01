@@ -22,7 +22,6 @@ from wizolt.agent.hooks import ToolEvent
 from wizolt.agent.lifecycle import close_agent_resources, create_session, load_session
 from wizolt.base import DISMISSED, WizoltError, run_blocking
 from wizolt.config import Config, ConfigFile, RuntimeSettings
-from wizolt.image import UserInput
 from wizolt.providers.sync import CatalogRuntime
 from wizolt.session import SessionSnapshotStore
 from wizolt.ui.headless.inputs import RunInput
@@ -97,7 +96,7 @@ class HeadlessRun:
 
     async def run(self) -> int:
         if self.json_mode:
-            async with event_output(sys.stdout.buffer) as emit:
+            async with event_output(sys.stdout.buffer, self.cancel) as emit:
                 self._emit = emit
                 self._input = RunInput(self._turn_id, emit, self._steer, self.cancel)
                 return await self._run(sys.stdin.buffer)
@@ -131,7 +130,7 @@ class HeadlessRun:
             stop, result = "cancelled", ""
             if not self._cancelled:
                 self._emit({"event": "turn_started", "session_id": session.uid, "turn_id": self._turn_id})
-                self._turn = asyncio.create_task(self._run_turn(agent, UserInput(self.prompt)))
+                self._turn = asyncio.create_task(self._run_turn(agent, self.prompt))
                 try:
                     result = await self._turn
                     stop = "step_limit" if agent.step_limit_reached else "end_turn"
@@ -242,7 +241,7 @@ class HeadlessRun:
         agent.tools.output_fn = lambda _output: None
         agent.tools.input_fn = self._no_input
 
-    async def _run_turn(self, agent: Agent, user_input: UserInput) -> str:
+    async def _run_turn(self, agent: Agent, user_input: str) -> str:
         session = agent.session
         while True:
             result = await agent.run(user_input)
@@ -254,7 +253,7 @@ class HeadlessRun:
             if pending is None:
                 return result
             session.pending_user_inputs.remove(pending)
-            user_input = pending.user_input()
+            user_input = pending.user_input() if pending.images or pending.source is not None or pending.origin != "user" else pending.text
 
     def _message(self, text: str) -> None:
         # Cleanup after the terminal event (SessionEnd hooks, job kills) reports through here too;

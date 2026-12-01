@@ -7,6 +7,8 @@ question, result, resume in a second process -- runs deterministically without a
 
 import asyncio
 import json
+import os
+import pty
 import signal
 import sys
 
@@ -97,7 +99,7 @@ async def test_script_drives_a_full_turn_and_resumes(tmp_path):
 
     try:
         task = tmp_path / "task with spaces.md"
-        task.write_text("排查失败的测试\n保留已有修改", encoding="utf-8")
+        task.write_text("排查失败的测试\n保留文字 \ufffc 和 \ufffb", encoding="utf-8")
         proc = await start("--prompt-file", str(task))
         stderr1 = asyncio.create_task(proc.stderr.read())  # keep the pipe drained so diagnostics never block the child
         session = await read_event(proc, "session")
@@ -399,3 +401,56 @@ async def test_step_limit_exit_and_resume(tmp_path):
         assert await asyncio.wait_for(resumed.wait(), 15) == 0
         assert (completed["stop_reason"], completed["result"]) == ("end_turn", limit_text)
         assert "explain the cause first" in json.dumps(stub.requests[-1]["messages"])
+
+
+async def test_closing_event_pipe_while_asking_releases_session(tmp_path):
+    stub = StubModel([
+        {"tool_calls": [tool_call("ask", "Ask", {"questions": [{"question": "Which file?"}]})]},
+        {"content": "resumed"},
+    ])
+    server = await asyncio.start_server(stub.handle, "127.0.0.1", 0)
+    async with server:
+        cfg = stub_config(tmp_path, server)
+        cmd = (sys.executable, "-m", "wizolt", "run", "--config", str(cfg), "--json")
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(write_fd, "wb") as sink:
+            proc = await asyncio.create_subprocess_exec(*cmd, "ask", stdin=_PIPE, stdout=sink, stderr=_PIPE, cwd=tmp_path)
+        reader = asyncio.StreamReader()
+        transport, _ = await asyncio.get_running_loop().connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), os.fdopen(read_fd, "rb"))
+        try:
+            sid = json.loads(await asyncio.wait_for(reader.readline(), 10))["session_id"]
+            while json.loads(await asyncio.wait_for(reader.readline(), 10))["event"] != "question":
+                pass
+            # The caller still owns stdin. A question whose output is gone cannot be answered.
+            transport.close()
+            assert await asyncio.wait_for(proc.wait(), 3) == 1
+        finally:
+            transport.close()
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            proc.stdin.close()
+        resumed = await asyncio.create_subprocess_exec(*cmd, "--resume", sid, "continue", stdin=asyncio.subprocess.DEVNULL, stdout=_PIPE, stderr=_PIPE, cwd=tmp_path)
+        out, errors = await asyncio.wait_for(resumed.communicate(), 10)
+        assert resumed.returncode == 0, errors
+        assert json.loads(out.splitlines()[-1])["result"] == "resumed"
+
+
+async def test_json_run_preserves_callers_terminal_mode(tmp_path):
+    stub = StubModel([{"content": "done"}])
+    server = await asyncio.start_server(stub.handle, "127.0.0.1", 0)
+    async with server:
+        cfg = stub_config(tmp_path, server)
+        master, terminal = pty.openpty()
+        try:
+            assert os.get_blocking(terminal)
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "wizolt", "run", "--json", "--config", str(cfg), "go",
+                stdin=terminal, stdout=terminal, stderr=_PIPE, cwd=tmp_path,
+            )
+            _, errors = await asyncio.wait_for(proc.communicate(), 10)
+            assert proc.returncode == 0, errors
+            assert os.get_blocking(terminal)
+        finally:
+            os.close(terminal)
+            os.close(master)

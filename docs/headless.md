@@ -117,8 +117,9 @@ A run retains up to 4,096 distinct input IDs of up to 128 characters. Further ne
 semantics and cannot be retried reliably.
 
 Closing stdin does not cancel the run: parked questions dismiss and the task finishes, so a
-script that writes its commands and closes stdin still gets a result. SIGTERM and Ctrl-C settle
-the turn and release the session, leaving it resumable.
+script that writes its commands and closes stdin still gets a result. If the caller closes its
+stdout pipe while a question is pending, Wizolt interrupts the run, releases the session and
+exits with code 1. SIGTERM and Ctrl-C also leave the session resumable.
 
 ## Resuming and listing
 
