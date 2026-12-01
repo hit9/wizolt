@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remote MCP servers over OAuth reconnect once after this upgrade. wizolt now registers itself as a public client (PKCE, `token_endpoint_auth_method=none`) instead of the RFC 7591 default `client_secret_basic`, whose token requests sent a Basic authorization header together with a `client_id` in the body; strict servers such as Sentry answered `400 invalid_request`, "Client must not use multiple authentication methods". Credentials stored with the secret method are replaced and the server registered again, rather than failing until the token file is deleted by hand.
+
 ## 0.81.2 - 2026-12-01
 
 - The input starfield no longer fades out after 15 seconds of quiet, and it now also frames the empty follow-up prompt while a turn runs. It still hides the moment you type and stays off for approvals and inline prompts; the idle clock and fade (`StarfieldControl.visibility_fn`) are gone.

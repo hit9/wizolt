@@ -16,6 +16,12 @@ if TYPE_CHECKING:
     from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 
 
+# RFC 7591: the method a client that requests none is registered with, and what an older wizolt
+# login therefore stores on servers that follow the default.
+LEGACY_AUTH_METHOD = "client_secret_basic"
+LEGACY_REGISTRATION_COLLECTION = "mcp-oauth-registration-policy"
+
+
 class MCPFileTokenStore:
     DEFAULT_COLLECTION = "default_collection"
     _locks: ClassVar[dict[str, threading.Lock]] = {}
@@ -65,13 +71,49 @@ class MCPFileTokenStore:
     def _clear_server_sync(self, server_url: str) -> None:
         with self.transaction():
             data = self.load()
-            for collection, key in (
-                ("mcp-oauth-token", self.token_key(server_url, "/tokens")),
-                ("mcp-oauth-client-info", self.token_key(server_url, "/client_info")),
-                ("mcp-oauth-token-expiry", self.token_key(server_url, "/token_expiry")),
-            ):
-                data.get(collection, {}).pop(key, None)
+            self._drop_server_entries(data, server_url)
             self.save(data)
+
+    async def drop_legacy_registration(self, server_url: str) -> bool:
+        """Drop credentials registered before wizolt asked for a public client at the token endpoint.
+
+        RFC 7591 registers a client that requests no `token_endpoint_auth_method` as
+        `client_secret_basic`, so an older wizolt login holds secret-based credentials. Its token
+        requests then send that secret in the Authorization header while a `client_id` stays in the
+        body, which strict servers refuse, and only a fresh registration fixes it -- the user must
+        not have to delete the token file. Dropping the credentials here makes the next login
+        register the server again under the current policy.
+
+        A server may still register the client with a secret method whatever is asked. Every
+        registration this policy makes is marked when stored (`MCPServerTokens.set_client_info`),
+        so only unmarked secret credentials -- an older wizolt's -- are dropped, never the fresh
+        ones a login just obtained."""
+
+        return await run_blocking(lambda: self._drop_legacy_registration_sync(server_url))
+
+    def _drop_legacy_registration_sync(self, server_url: str) -> bool:
+        policy_key = self.token_key(server_url, "/registration_policy")
+        client_key = self.token_key(server_url, "/client_info")
+        with self.transaction():
+            data = self.load()
+            if data.get(LEGACY_REGISTRATION_COLLECTION, {}).get(policy_key):
+                return False
+            client_info = (data.get("mcp-oauth-client-info", {}).get(client_key) or {}).get("value")
+            if not isinstance(client_info, dict) or client_info.get("token_endpoint_auth_method") != LEGACY_AUTH_METHOD:
+                return False
+            self._drop_server_entries(data, server_url)
+            data.setdefault(LEGACY_REGISTRATION_COLLECTION, {})[policy_key] = {"value": {"replaced_auth_method": LEGACY_AUTH_METHOD}, "expires_at": None}
+            self.save(data)
+            return True
+
+    def _drop_server_entries(self, data: dict[str, dict[str, Json]], server_url: str) -> None:
+        """Remove one server's whole credential set from a loaded store."""
+        for collection, key in (
+            ("mcp-oauth-token", self.token_key(server_url, "/tokens")),
+            ("mcp-oauth-client-info", self.token_key(server_url, "/client_info")),
+            ("mcp-oauth-token-expiry", self.token_key(server_url, "/token_expiry")),
+        ):
+            data.get(collection, {}).pop(key, None)
 
     async def get(self, key: str, *, collection: str | None = None) -> Json | None:
         (value,) = await self.read_entries((collection or self.DEFAULT_COLLECTION, key))
@@ -202,6 +244,14 @@ class MCPServerTokens:
         return OAuthClientInformationFull.model_validate(value) if value else None
 
     async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
+        # Mark the registration as made under the current policy before the credentials land, so
+        # a concurrent initialization never mistakes a server-forced secret method for a legacy
+        # one; see `MCPFileTokenStore.drop_legacy_registration`.
+        await self.store.put(
+            self.store.token_key(self.server_url, "/registration_policy"),
+            {"auth_method": client_info.token_endpoint_auth_method},
+            collection=LEGACY_REGISTRATION_COLLECTION,
+        )
         expires_at = client_info.client_secret_expires_at
         await self.store.put(
             self.store.token_key(self.server_url, "/client_info"),
@@ -209,3 +259,9 @@ class MCPServerTokens:
             collection="mcp-oauth-client-info",
             ttl=expires_at - time.time() if expires_at else None,
         )
+
+    async def drop_legacy_registration(self) -> bool:
+        """Drop this server's stored credentials when they predate the public-client request; see
+        `MCPFileTokenStore.drop_legacy_registration`. True when they were dropped."""
+
+        return await self.store.drop_legacy_registration(self.server_url)

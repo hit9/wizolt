@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 import anyio
 import httpx2
 from mcp.client.auth import OAuthClientProvider
+from mcp.client.auth.oauth2 import OAuthContext
 from mcp.shared.auth import AuthorizationCodeResult, OAuthClientMetadata
 from mcp.shared.inbound import MCP_PROTOCOL_VERSION_HEADER
 
@@ -105,6 +106,24 @@ class LoopbackCallback:
         writer.write(head.encode() + body)
 
 
+class SingleMethodTokenAuth(OAuthContext):
+    """The SDK's flow context, preparing a token request with one authentication method only.
+
+    RFC 6749 §2.3 authenticates a client with the Authorization header or with request-body
+    parameters, never both. The SDK's `prepare_token_auth` does move `client_secret` out of the
+    body for `client_secret_basic`, but the code exchange and refresh put `client_id` in the body
+    before calling it and it stays there, so a server that enforces the rule (Sentry, Notion,
+    Supabase, Cloudflare) rejects the request as "Client must not use multiple authentication
+    methods". wizolt requests a public client, so a secret-based registration is the server's
+    doing; the body `client_id` is dropped to keep the request one method."""
+
+    def prepare_token_auth(self, data: dict[str, str], headers: dict[str, str] | None = None) -> tuple[dict[str, str], dict[str, str]]:
+        data, headers = super().prepare_token_auth(data, headers)
+        if any(name.lower() == "authorization" and value.lower().startswith("basic ") for name, value in headers.items()):
+            data = {key: value for key, value in data.items() if key != "client_id"}
+        return data, headers
+
+
 class WizoltOAuth(OAuthClientProvider):
     """The SDK provider bound to one server, its stored credentials, and wizolt's login policy.
 
@@ -144,10 +163,26 @@ class WizoltOAuth(OAuthClientProvider):
             redirect_uris=[redirect_uri],  # pyright: ignore[reportArgumentType] - pydantic coerces the str
             grant_types=["authorization_code", "refresh_token"],
             response_types=["code"],
+            # A public client with PKCE, as the MCP spec requires of a client that cannot keep a
+            # secret. RFC 7591 registers a client that asks for nothing as `client_secret_basic`,
+            # and the resulting token requests then carried two authentication methods.
+            token_endpoint_auth_method="none",
         )
         super().__init__(server_url, metadata, storage, redirect_handler=self.redirect, callback_handler=self.receive)
+        # The SDK builds its own context; this is the one that prepares its token requests.
+        self.context = SingleMethodTokenAuth(
+            server_url=server_url,
+            client_metadata=metadata,
+            storage=storage,
+            redirect_handler=self.redirect,
+            callback_handler=self.receive,
+        )
 
     async def _initialize(self) -> None:
+        # Credentials registered before wizolt asked for a public client are replaced instead of
+        # used: their token requests carried two authentication methods, and re-registering is what
+        # lands them on the current policy.
+        await self.storage.drop_legacy_registration()
         # The SDK treats a reloaded token as unexpired until the server rejects it, and a rejection
         # starts a full browser login rather than a refresh. Restoring the stored absolute expiry
         # lets an expired access token take the refresh path instead.
