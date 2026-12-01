@@ -29,10 +29,16 @@ def test_cli_prints_version(capsys):
     assert capsys.readouterr().out.strip() == cli.__version__
 
 
-def test_cli_help_links_docs(capsys):
+def test_cli_help_surfaces_commands_script_examples_and_docs(capsys):
     with pytest.raises(SystemExit):
         cli.main(["--help"])
-    assert "https://wizolt.readthedocs.io" in capsys.readouterr().out
+    help_text = capsys.readouterr().out
+    for command in ("run", "sessions", "providers", "models", "wires", "acp", "plugin", "update"):
+        assert f"wizolt {command}" in help_text
+    assert "wizolt run --json" in help_text
+    assert "wizolt run --resume SESSION_ID" in help_text
+    assert "JSONL" in help_text
+    assert "https://wizolt.readthedocs.io" in help_text
 
 
 @pytest.mark.parametrize(("created", "prefix"), [(True, "Created"), (False, "Exists")])

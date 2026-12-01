@@ -30,7 +30,7 @@ def main(argv: list[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     command, rest = arguments[0], arguments[1:]
     parser = argparse.ArgumentParser(prog=f"wizolt {command}")
-    parser.add_argument("--json", action="store_true", help="Machine-readable JSON on stdout")
+    parser.add_argument("--json", action="store_true", help="Emit one JSON event per line" if command == "run" else "Print one JSON object on stdout")
     if command == "wires":
         args = parser.parse_args(rest)
         return _print_names(command, PROVIDER_API_CHOICES, args.json)
@@ -44,14 +44,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.add_argument("--all", action="store_true", help="List sessions across all projects")
         args = parser.parse_args(rest)
         return _sessions(args.config, args.json, args.all)
-    parser.add_argument("--yolo", action="store_true", help="Skip confirmations for mutating tools")
+    parser.add_argument("--yolo", action="store_true", help="Skip routine tool confirmations")
     resume = parser.add_mutually_exclusive_group()
     resume.add_argument("--resume", type=_nonempty, metavar="SESSION_ID", help="Continue a stored session by id")
     resume.add_argument("-c", "--last", action="store_true", help="Continue the latest session in the current project")
     parser.add_argument("--provider", type=_nonempty, help="Use this configured provider for this run")
     parser.add_argument("--model", type=_nonempty, help="Use this model for this run")
     parser.add_argument("--wire", choices=PROVIDER_API_CHOICES, help="Use this request protocol for this run")
-    parser.add_argument("prompt", nargs="?", default="", help="The task to run")
+    parser.add_argument("prompt", nargs="?", default="", help="Task text (required)")
     args = parser.parse_args(rest)
     if not args.prompt.strip():
         print("Error: a prompt is required", file=sys.stderr)

@@ -184,6 +184,38 @@ def startup_imports(session) -> list[str]:
     return modules
 
 
+CLI_HELP = """Run wizolt interactively, drive it from a script, or connect an editor.
+
+Commands
+  wizolt                                  Open the interactive terminal. Type / for commands.
+  wizolt run [OPTIONS] "PROMPT"           Run one task and exit. Pass the prompt as an argument.
+  wizolt sessions [--all] [--json]        List saved sessions, by default in the current project.
+  wizolt providers [--json]               List configured provider names.
+  wizolt models [--provider NAME]          List configured and discovered model IDs.
+  wizolt wires [--json]                   List request protocol choices for run --wire.
+  wizolt acp                              Serve Agent Client Protocol over stdio for editors.
+  wizolt plugin ACTION                    Inspect and manage plugins. See wizolt plugin --help.
+  wizolt update                           Upgrade wizolt (alias: upgrade).
+
+Examples for scripts
+  wizolt providers --json
+  wizolt models --provider work --json
+  wizolt run --provider work --model MODEL_ID --wire chat "Review this diff"
+  wizolt run --json "Summarize the changes"
+  wizolt run -c "Continue the latest task in this project"
+  wizolt run --resume SESSION_ID "Continue this saved task"
+
+Put command options after the command name. Use wizolt run --help for all run options.
+The --provider, --model and --wire choices apply to one run.
+Run prints the final answer to stdout. With --json it emits one event per line
+(JSONL) and accepts answer, steer and cancel commands as JSONL on stdin.
+The session event gives the session_id for --resume. Read turn_completed for
+the result and stop_reason. Failures emit error or turn_failed. Diagnostics go
+to stderr.
+Run exit codes: 0 completed or cancelled, 1 failed, 2 invalid arguments.
+sessions, providers, models and wires each print one JSON object with --json."""
+
+
 def main(argv: list[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments[:1] == ["plugin"]:
@@ -200,12 +232,15 @@ def main(argv: list[str] | None = None) -> int:
         return headless_main(arguments)
     parser = argparse.ArgumentParser(
         prog="wizolt",
-        epilog="For scripts, see wizolt run, sessions, providers, models and wires. Documentation: https://wizolt.readthedocs.io",
+        usage="%(prog)s [OPTIONS]  |  %(prog)s COMMAND [OPTIONS] [ARGS]",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=CLI_HELP,
+        epilog="Documentation: https://wizolt.readthedocs.io",
     )
     parser.add_argument("--config", default=None, help="Path to config TOML")
     parser.add_argument("--init-config", action="store_true", help="Create a default config file")
     parser.add_argument("--migrate-secrets", action="store_true", help="Move API keys written in the config into secrets.toml beside it")
-    parser.add_argument("--yolo", action="store_true", help="Skip confirmations for mutating tools")
+    parser.add_argument("--yolo", action="store_true", help="Skip routine tool confirmations")
     parser.add_argument("--no-plugins", action="store_true", help="Start without plugins; keep saved installation and enabled preferences")
     parser.add_argument("--theme", default="", help="Color theme: auto, dark, light, or a named theme (defaults to runtime.theme, then auto)")
     resume = parser.add_mutually_exclusive_group()
@@ -218,9 +253,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     resume.add_argument("-c", "--last", "--latest", dest="continue_project", action="store_true", help="Resume the latest session in the current project")
     parser.add_argument("-v", "--version", action="store_true", help="Show version")
-    parser.add_argument(
-        "command", nargs="?", choices=["update", "upgrade"], default=None, help="Maintenance command: update/upgrade wizolt to the latest version"
-    )
+    parser.add_argument("command", nargs="?", choices=["update", "upgrade"], default=None, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.no_plugins:
         os.environ["WIZOLT_NO_PLUGINS"] = "1"

@@ -3,7 +3,8 @@
 Run wizolt from a script, a bot, or a headless machine — no terminal, no PTY, no editor
 integration. `wizolt run` starts a session, works on one task, and reports progress as JSON lines
 on stdout. Your script reads stdout, writes answers and corrections to stdin, and stops the
-process when it wants to.
+process when it wants to. Run `wizolt --help` for a command overview and examples, or
+`wizolt run --help` for the options available to one run.
 
 ```bash
 wizolt run --json "check why the tests fail"
