@@ -1,4 +1,4 @@
-"""The idle-input sparkle field: a sparse, transparent overlay that never touches the input row."""
+"""The input-box sparkle field: a sparse, transparent overlay that never touches the input row."""
 
 from types import SimpleNamespace
 
@@ -33,17 +33,15 @@ def test_control_paints_fixed_braille_dots_and_masks_reserved(monkeypatch):
 
 @pytest.mark.parametrize(("fg", "bg"), [("ansicyan", "#222222"), ("#abcdee", "default"), ("default", "ansiblack")])
 def test_terminal_palette_twinkles_in_the_theme_foreground(monkeypatch, fg, bg):
-    now, visibility = 1000.0, 1.0
+    now = 1000.0
     monkeypatch.setattr(starfield, "time", SimpleNamespace(monotonic=lambda: now))
-    field = StarfieldControl(lambda: fg, lambda: bg, visibility_fn=lambda: visibility)
+    field = StarfieldControl(lambda: fg, lambda: bg)
     style = Style.from_dict({})
     first = field.create_content(100, 1).get_line(0)
     dots = [style.get_attrs_for_style_str(s) for s, glyph in first if glyph.strip()]
     assert dots and all(attrs.color == fg.removeprefix("#") for attrs in dots)
     now += 2
     assert _row_text(field.create_content(100, 1).get_line(0)) != _row_text(first)
-    visibility = 0
-    assert not _row_text(field.create_content(100, 1).get_line(0)).strip()
 
 
 def test_control_blank_when_inactive():
@@ -67,39 +65,37 @@ def _idle_tui(rows=30):
     tui.starfield_enabled_fn = lambda: True
     tui.app = SimpleNamespace(output=SimpleNamespace(get_size=lambda: SimpleNamespace(rows=rows, columns=80)), is_running=False)
     tui.input_mode = InputMode.CHAT
-    tui._starfield_idle_since = starfield.time.monotonic()
     return tui
 
 
-def test_active_only_when_enabled_idle_empty_chat_and_tall(monkeypatch):
-    now = 1000.0
-    monkeypatch.setattr(starfield.time, "monotonic", lambda: now)
-    monkeypatch.setattr("wizolt.ui.tui.app.time.monotonic", lambda: now)
+def test_active_only_when_enabled_empty_chat_or_running_and_tall():
     tui = _idle_tui()
+    assert tui.starfield_active()
+    # A turn owns the screen and the empty prompt queues follow-ups: the field stays.
+    tui.input_mode = InputMode.RUNNING
     assert tui.starfield_active()
     tui.starfield_enabled_fn = lambda: False
     assert not tui.starfield_active()
     tui.starfield_enabled_fn = lambda: True
-    tui.input_mode = InputMode.RUNNING
-    assert not tui.starfield_active()
-    tui.input_mode = InputMode.CHAT
-    tui._starfield_idle_since = None
-    assert not tui.starfield_active()
-    tui._starfield_idle_since = now - starfield.TIMEOUT
-    assert not tui.starfield_active()
-    tui._starfield_idle_since = now
+    for mode in (InputMode.DISPATCH, InputMode.APPROVAL):
+        tui.input_mode = mode
+        assert not tui.starfield_active()
     assert not _idle_tui(rows=10).starfield_active()
 
 
-def test_typing_hides_the_field_and_clearing_restarts_the_clock(monkeypatch):
+def test_field_never_expires_on_idle(monkeypatch):
     now = 1000.0
-    monkeypatch.setattr(starfield.time, "monotonic", lambda: now)
     monkeypatch.setattr("wizolt.ui.tui.app.time.monotonic", lambda: now)
     tui = _idle_tui()
     assert tui.starfield_active()
+    now += 3600.0
+    assert tui.starfield_active()
+
+
+def test_typing_hides_the_field_and_clearing_brings_it_back():
+    tui = _idle_tui()
+    assert tui.starfield_active()
     tui.input_buffer.text = "hello"
-    assert tui._starfield_idle_since is None
     assert not tui.starfield_active()
     tui.input_buffer.text = ""
-    assert tui._starfield_idle_since == now
     assert tui.starfield_active()

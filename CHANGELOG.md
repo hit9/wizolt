@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The input starfield no longer fades out after 15 seconds of quiet, and it now also frames the empty follow-up prompt while a turn runs. It still hides the moment you type and stays off for approvals and inline prompts; the idle clock and fade (`StarfieldControl.visibility_fn`) are gone.
+
 ## 0.81.1 - 2026-11-30
 
 - Fix the CI lint failure caused by an unused Ruff suppression in session ID generation.

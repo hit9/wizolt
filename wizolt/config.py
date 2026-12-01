@@ -347,7 +347,7 @@ class RuntimeSettings:
     attribution: bool = True  # ask the model to sign the commits and PR bodies it writes
     reactions: bool = True  # let the model react to your message with an emoji
     agents_md: bool = True  # inject global and project instructions into every request
-    starfield: bool = True  # sparkle field framing the idle input box; hides on typing and after a timeout
+    starfield: bool = True  # sparkle field framing the input box; hides on typing
 
     @classmethod
     def from_dict(cls, data: Json, *, yolo: bool = False, theme: str = "") -> RuntimeSettings:

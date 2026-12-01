@@ -1,11 +1,11 @@
-"""A configurable sparkle field that frames the idle input box, in the spirit of Codex's Astra.
+"""A configurable sparkle field that frames the input box, in the spirit of Codex's Astra.
 
 Default on. Tiny braille dots sit in fixed, hash-scattered cells across the input box's blank
 background and twinkle in place: each dot's brightness rides a slow sine pulse (4-7s period)
 raised to a high power, so most dots stay dim and a few briefly flare, then fade. The dot color
 blends from the background toward the foreground with brightness, so a dim dot melts into the
 box and a bright one reads as light. Nothing moves cell to cell, and the prompt, placeholder and
-cursor cells are left clear. The field hides on typing and fades out over the idle timeout.
+cursor cells are left clear. The field hides on typing.
 """
 
 from __future__ import annotations
@@ -17,8 +17,6 @@ from collections.abc import Callable
 from prompt_toolkit.formatted_text import StyleAndTextTuples
 from prompt_toolkit.layout.controls import UIContent, UIControl
 
-# The TUI already refreshes the idle screen every 0.2s.
-TIMEOUT = 15.0
 # Subtle braille dots, as Codex uses -- not large star glyphs.
 DOTS = ("⠁", "⠂", "⠄", "⠈", "⠐", "⠠", "⡀", "⢀")
 _MASK64 = (1 << 64) - 1
@@ -46,7 +44,7 @@ class StarfieldControl(UIControl):
 
     `fg_fn`/`bg_fn` supply the theme foreground and background colors; `y_offset`
     distinguishes stacked rows so they do not share a pattern; `reserved_fn` is the width of the
-    prompt/draft prefix to keep clear on the input row; `visibility_fn` fades the whole field out.
+    prompt/draft prefix to keep clear on the input row.
     """
 
     def __init__(
@@ -56,21 +54,18 @@ class StarfieldControl(UIControl):
         *,
         y_offset: int = 0,
         active_fn: Callable[[], bool] = lambda: True,
-        visibility_fn: Callable[[], float] = lambda: 1.0,
         reserved_fn: Callable[[], int] = lambda: 0,
     ) -> None:
         self.fg_fn = fg_fn
         self.bg_fn = bg_fn
         self.y_offset = y_offset
         self.active_fn = active_fn
-        self.visibility_fn = visibility_fn
         self.reserved_fn = reserved_fn
 
     def create_content(self, width: int, height: int) -> UIContent:
         if not self.active_fn():
             return UIContent(get_line=lambda _i: [("", " " * width)], line_count=height)
         now = time.monotonic()
-        visibility = self.visibility_fn()
         foreground = self.fg_fn()
         fg = _rgb(foreground)
         bg = _rgb(self.bg_fn())
@@ -87,7 +82,7 @@ class StarfieldControl(UIControl):
                     row.append(("", " "))
                     continue
                 phase = (now / (4.0 + (h % 31) / 10.0) + (h % 997) / 997.0) % 1.0
-                brightness = math.sin(phase * math.pi) ** 12 * 0.95 * visibility
+                brightness = math.sin(phase * math.pi) ** 12 * 0.95
                 if brightness < 0.04:
                     row.append(("", " "))
                     continue
