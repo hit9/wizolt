@@ -7,16 +7,24 @@ process when it wants to.
 
 ```bash
 wizolt run --json "check why the tests fail"
-wizolt list wire --json
+wizolt providers --json
+wizolt models --provider work --json
+wizolt wires --json
 wizolt run --provider work --model my-model --wire chat "review the change"
 wizolt sessions --json
 wizolt run --resume <session-id> --json "fix it the way you described"
 ```
 
 Use `--provider NAME` to select a configured provider, `--model MODEL` to select its model,
-and `--wire PROTOCOL` to select the request protocol. Run `wizolt list wire` to see the choices.
+and `--wire PROTOCOL` to select the request protocol. Run `wizolt wires` to see the choices.
 These options apply to this invocation, including when resuming. The next run uses the session’s saved
 choices or the defaults in your config.
+
+`wizolt providers` lists the names in your configuration. `wizolt models` lists models for the
+active provider, or for the one named by `--provider`. It includes the configured model,
+`available_models`, and any models the endpoint reports. When remote discovery is unavailable,
+you still get the configured names. Both commands accept `--config PATH`. All three lists print
+one name per line or, with `--json`, an object keyed by `providers`, `models`, or `wires`.
 
 Without `--json`, `run` prints only the final answer — handy for a quick pipe. Questions then
 dismiss themselves and mutating tools are refused unless you pass `--yolo`, so use `--json`

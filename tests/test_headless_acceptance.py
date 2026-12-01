@@ -286,3 +286,43 @@ async def test_run_uses_selected_route_and_preserves_saved_choices(tmp_path):
         assert default.paths == ["/v1/chat/completions"]
         assert (await run("--last"))[0]["session_id"] == sid
         assert work.requests[-1]["model"] == "saved-model"
+
+
+async def test_provider_and_model_listings(tmp_path):
+    paths = []
+
+    async def list_models(reader, writer):
+        paths.append((await reader.readline()).split()[1])
+        await reader.readuntil(b"\r\n\r\n")
+        body = json.dumps({"object": "list", "data": [{"id": "extra"}, {"id": "remote"}]}).encode()
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(list_models, "127.0.0.1", 0)
+    async with server:
+        cfg = tmp_path / "config.toml"
+        port = server.sockets[0].getsockname()[1]
+        cfg.write_text(
+            f'[paths]\ndata_dir = "{tmp_path / "data"}"\n'
+            '[provider]\nactive = "offline"\n[provider.offline]\nmodel = "local-model"\n'
+            f'[provider.work]\nurl = "http://127.0.0.1:{port}/v1"\nkey = "stub-key"\n'
+            'model = "work-model"\navailable_models = ["extra", "work-model"]\n'
+        )
+
+        async def run(*args, expected=0):
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "wizolt", *args, "--config", str(cfg),
+                stdin=asyncio.subprocess.DEVNULL, stdout=_PIPE, stderr=_PIPE, cwd=tmp_path,
+            )
+            out, err = await asyncio.wait_for(proc.communicate(), 15)
+            assert proc.returncode == expected, err
+            return out.decode()
+
+        assert json.loads(await run("providers", "--json")) == {"providers": ["offline", "work"]}
+        assert (await run("models")).splitlines() == ["local-model"]
+        assert await run("models", "--provider", "missing", expected=1) == ""
+        assert paths == []
+        assert json.loads(await run("models", "--provider", "work", "--json")) == {"models": ["work-model", "extra", "remote"]}
+        assert paths == [b"/v1/models"]
+        assert not list((tmp_path / "data").rglob("*.jsonl"))

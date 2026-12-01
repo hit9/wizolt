@@ -1,4 +1,4 @@
-"""The `wizolt run` / `wizolt sessions` frontend: headless, script-driven, no TTY.
+"""Headless commands for running tasks and listing sessions, providers, models and wires.
 
 Dispatched before the interactive CLI loads, so a bot driving wizolt over pipes never imports
 the terminal stack. In `--json` mode stdout carries only JSONL events; diagnostics go to stderr.
@@ -14,6 +14,7 @@ import json
 import os
 import signal
 import sys
+import uuid
 from datetime import UTC, datetime
 
 
@@ -30,15 +31,15 @@ def main(argv: list[str] | None = None) -> int:
     command, rest = arguments[0], arguments[1:]
     parser = argparse.ArgumentParser(prog=f"wizolt {command}")
     parser.add_argument("--json", action="store_true", help="Machine-readable JSON on stdout")
-    if command == "list":
-        parser.add_argument("resource", choices=("wire",), help="List available request protocols")
+    if command == "wires":
         args = parser.parse_args(rest)
-        if args.json:
-            print(json.dumps({"wires": PROVIDER_API_CHOICES}))
-        else:
-            print(*PROVIDER_API_CHOICES, sep="\n")
-        return 0
+        return _print_names(command, PROVIDER_API_CHOICES, args.json)
     parser.add_argument("--config", default=None, help="Path to config TOML")
+    if command in {"providers", "models"}:
+        if command == "models":
+            parser.add_argument("--provider", type=_nonempty, help="List models for this provider (defaults to the active one)")
+        args = parser.parse_args(rest)
+        return _provider_names(command, args.config, getattr(args, "provider", None), args.json)
     if command == "sessions":
         parser.add_argument("--all", action="store_true", help="List sessions across all projects")
         args = parser.parse_args(rest)
@@ -85,6 +86,42 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return asyncio.run(drive())
     except (WizoltError, OSError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+
+
+def _print_names(resource: str, names: tuple[str, ...], json_mode: bool) -> int:
+    if json_mode:
+        print(json.dumps({resource: names}, ensure_ascii=False))
+    else:
+        for name in names:
+            print(name)
+    return 0
+
+
+def _provider_names(command: str, config_path: str | None, name: str | None, json_mode: bool) -> int:
+    from wizolt.base import WizoltError
+    from wizolt.config import Config, ConfigFile
+    from wizolt.providers.schema import CatalogError
+    from wizolt.providers.sync import CatalogRuntime
+
+    try:
+        data = ConfigFile.load(config_path)
+        policy = CatalogRuntime(Config.data_dir_from(data)).policy
+        config = Config.from_dict(data, policy=policy, path=ConfigFile.resolve_path(config_path))
+        if command == "providers":
+            return _print_names(command, tuple(sorted(config.providers)), json_mode)
+
+        from wizolt.model.discovery import discover_models
+
+        name = name or config.active_provider
+        if name not in config.providers:
+            raise WizoltError(f"Unknown provider: {name}")
+        provider = config.providers[name]
+        remote = asyncio.run(discover_models(policy, uuid.uuid4().hex, provider))
+        names = dict.fromkeys((provider.model, *provider.available_models, *remote))
+        return _print_names(command, tuple(model for model in names if model), json_mode)
+    except (WizoltError, CatalogError, OSError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
 

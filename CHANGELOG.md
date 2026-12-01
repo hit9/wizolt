@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `wizolt run -c` (or `--last`) continues the latest session in the current project. `--provider`, `--model` and `--wire` select the provider, model and request protocol for a single invocation. `wizolt list wire [--json]` lists protocol choices.
+- `wizolt run -c` (or `--last`) continues the latest session in the current project. `--provider`, `--model` and `--wire` select the provider, model and request protocol for a single invocation. `wizolt providers`, `wizolt models [--provider NAME]` and `wizolt wires` list the available choices and accept `--json`.
 
 - Headless JSONL supports redirected files and drains buffered events before exit. Announced session IDs can be resumed after startup failure. Resume checks the working directory and restores saved subagents.
 

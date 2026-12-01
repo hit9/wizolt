@@ -194,13 +194,13 @@ def main(argv: list[str] | None = None) -> int:
         from wizolt.ui.acp import main as acp_main
 
         return acp_main(arguments[1:])
-    if arguments[:1] in (["run"], ["sessions"], ["list"]):
+    if arguments and arguments[0] in {"run", "sessions", "providers", "models", "wires"}:
         from wizolt.ui.headless import main as headless_main
 
         return headless_main(arguments)
     parser = argparse.ArgumentParser(
         prog="wizolt",
-        epilog="For scripts: wizolt run --help, wizolt sessions --help, wizolt list wire. Documentation: https://wizolt.readthedocs.io",
+        epilog="For scripts, see wizolt run, sessions, providers, models and wires. Documentation: https://wizolt.readthedocs.io",
     )
     parser.add_argument("--config", default=None, help="Path to config TOML")
     parser.add_argument("--init-config", action="store_true", help="Create a default config file")
