@@ -81,7 +81,7 @@ async def test_script_drives_a_full_turn_and_resumes(tmp_path):
     stub = StubModel(
         [
             {"tool_calls": [tool_call("bash-1", "Bash", {"command": "sleep 0.6"})]},
-            {"tool_calls": [tool_call("ask-1", "Ask", {"questions": [{"question": "Proceed?", "choices": ["yes", "no"]}]})]},
+            {"tool_calls": [tool_call("ask-1", "Ask", {"questions": [{"question": "Proceed?", "choices": ["yes", "no"]}, {"question": "Which versions?"}]})]},
             {"content": "fixed it"},
             {"content": "continued"},
         ]
@@ -106,22 +106,54 @@ async def test_script_drives_a_full_turn_and_resumes(tmp_path):
         approval = await read_event(proc, "question")
         assert approval["kind"] == "permission"
         assert approval["arguments"] == {"command": "sleep 0.6"}
-        send(proc, {"cmd": "answer", "question_id": approval["question_id"], "answers": ["allow"]})
-        # The bash sleep is running now: a correction joins the same turn.
-        send(proc, {"cmd": "steer", "turn_id": turn["turn_id"], "text": "also check lint"})
-        ack = await read_event(proc, "steer_ack")
-        assert ack["delivered"] is True
+        assert turn["session_id"] == sid and approval["turn_id"] == turn["turn_id"]
+
+        async def receipt(command, reason=None):
+            send(proc, command)
+            reply = await read_event(proc, "input_rejected" if reason else "input_accepted")
+            assert reply["id"] == command["id"]
+            assert reply.get("reason") == reason
+            return reply
+
+        # Keep the turn parked while we exercise retries. A business answer cannot run Bash.
+        wrong = {"id": "business", "cmd": "answer", "question_id": approval["question_id"], "answers": ["allow"]}
+        await receipt(wrong, "wrong_question_kind")
+        steer = {"id": "s1", "cmd": "steer", "turn_id": turn["turn_id"], "text": "先解释原因"}
+        await receipt({**steer, "id": "stale", "turn_id": "old"}, "turn_not_active")
+        accepted = await receipt(steer)
+        assert accepted["turn_id"] == turn["turn_id"]
+        assert await receipt(dict(reversed(steer.items()))) == accepted
+        await receipt({**steer, "text": "different"}, "id_conflict")
+        permission = {"id": "p1", "cmd": "permission", "question_id": approval["question_id"], "decision": "allow"}
+        await receipt({**permission, "id": "bad", "decision": "yes"}, "invalid_decision")
+        await receipt(permission)
+
         question = await read_event(proc, "question")
-        assert question["kind"] == "ask"
-        send(proc, {"cmd": "answer", "question_id": question["question_id"], "answers": ["yes"]})
+        assert question["kind"] == "ask" and question["turn_id"] == turn["turn_id"]
+        q0, q1 = (q["id"] for q in question["questions"])
+        # Retry an earlier rejection after its question has already settled.
+        await receipt(wrong, "wrong_question_kind")
+        await receipt({**permission, "id": "p2"}, "already_answered")
+        answer = {"id": "a1", "cmd": "answer", "question_id": question["question_id"], "answers": {q1: "最近两个版本", q0: "yes"}}
+        await receipt({**answer, "id": "bad-shape", "answers": {q0: "yes"}}, "invalid_answers")
+        await receipt({**answer, "id": "bad-choice", "answers": {q0: "maybe", q1: "two"}}, "invalid_choice")
+        await receipt({**permission, "id": "wrong-target", "question_id": question["question_id"]}, "wrong_question_kind")
+        await receipt({**answer, "id": "unknown", "question_id": "unissued"}, "unknown_question")
+        # Both copies arrive before the child can exit. Each must get the original receipt.
+        send(proc, answer)
+        send(proc, answer)
+        ack = await read_event(proc, "input_accepted")
+        assert ack["id"] == "a1" and ack["question_id"] == question["question_id"]
+        assert await read_event(proc, "input_accepted") == ack
         completed = await read_event(proc, "turn_completed")
         assert completed["stop_reason"] == "end_turn"
         assert completed["result"] == "fixed it"
         assert await asyncio.wait_for(proc.wait(), 15) == 0
         await stderr1
         assert len(stub.requests) == 3
-        assert "also check lint" in json.dumps(stub.requests[1])  # the steer reached the model inside the turn
-        assert "yes" in json.dumps(stub.requests[2])
+        assert json.dumps(stub.requests[1]["messages"], ensure_ascii=False).count("先解释原因") == 1
+        answers_seen = json.dumps(stub.requests[2]["messages"], ensure_ascii=False)
+        assert "最近两个版本" in answers_seen and "yes" in answers_seen
 
         # After the process exited, the same session id continues in a fresh process.
         proc2 = await start("--resume", sid, "continue")

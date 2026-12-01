@@ -39,11 +39,12 @@ stays safe to parse.
 | Event | Meaning |
 | --- | --- |
 | `session` | First line. `session_id` (save it for `--resume`), `cwd`, `resumed`. |
-| `turn_started` | The task is running; `turn_id` names it for corrections. |
+| `turn_started` | The task is running. Carries `session_id` and `turn_id`. |
 | `message` | A settled assistant message (`text`). |
 | `tool` | One tool call's lifecycle: `name`, `call_id`, `phase` (`pending`, `in_progress`, `completed`, `failed`, `refused`); terminal phases carry the bounded `output`. |
 | `question` | wizolt needs your input; see below. |
-| `steer_ack` | Whether your correction was delivered. |
+| `input_accepted` / `input_rejected` | Receipt for an input. Echoes its `id` and target. Rejections include a `reason`. |
+| `steer_ack` | Delivery status for an older client sending a steer without an `id`. |
 | `turn_completed` | The task ended: `stop_reason` (`end_turn` or `cancelled`) and `result`, the final answer. |
 | `turn_failed` | The task failed: `error`. |
 | `error` | The session could not be opened (unknown id, busy, bad config). |
@@ -54,31 +55,55 @@ the run later fails.
 
 ## Answering and correcting
 
-Write one JSON object per line to stdin while the process runs.
+Start `wizolt run --json "task"` with stdin and stdout piped. Leave stdin open and read
+stdout as the process runs. Write one UTF-8 JSON object plus a newline per input, and flush
+your writer. Use a unique string `id` for each new input.
 
-A `question` event carries a `question_id` and either `kind: "ask"` (a `questions` list, each
-with `question` and optional `choices`) or `kind: "permission"` (a mutating tool wants approval,
-choices `allow` / `reject`). A permission carries the tool's `arguments` — the command about to
-run — and a `detail` view where the tool has one, so you can decide per command rather than
-blindly. Answer it:
+To steer, copy the `turn_id` from `turn_started`:
 
 ```json
-{"cmd": "answer", "question_id": "…", "answers": ["yes"]}
+{"cmd":"steer","id":"i1","turn_id":"t1","text":"Explain the cause before editing files"}
 ```
 
-`answers` is a list aligned with the questions; a single string works for one question. A
-reject, a cancel, or closing stdin refuses the tool — wizolt never approves by default.
-`--yolo` skips routine approvals. Actions that require explicit permission, such as spawning a subagent, still ask.
-
-To correct the task mid-flight, send the `turn_id` from `turn_started`:
+Wait for the matching stdout receipt before reporting delivery:
 
 ```json
-{"cmd": "steer", "turn_id": "…", "text": "also check the lint errors"}
+{"event":"input_accepted","id":"i1","turn_id":"t1"}
 ```
 
-wizolt replies with `steer_ack`: `delivered: true` means the correction joined the running turn;
-`delivered: false` means that turn had already ended, and the text is **not** started as a new
-task. `{"cmd": "cancel"}` stops the current turn (`stop_reason: "cancelled"`).
+Acceptance means the correction joined the turn's queue. Earlier actions may already have
+finished. A steer received for an inactive turn returns `input_rejected` with
+`reason: "turn_not_active"`. If the process exits or the pipe breaks before you read a receipt,
+delivery is **unconfirmed**.
+
+For a `question` with `kind: "ask"`, copy its `question_id` and answer each item by its
+`id`. An item with choices takes one of the advertised strings. An item with no choices
+takes free text. An ordered list of answers, or a string for a single question, also works.
+
+```json
+{"cmd":"answer","id":"i2","question_id":"a1","answers":{"q0":"yes","q1":"the last two versions"}}
+```
+
+An invalid batch leaves the Ask open. Correct the answer and send it with a fresh input ID.
+Rejection reasons include `invalid_answers`, `invalid_choice`, `unknown_question`,
+`already_answered` and `question_cancelled`.
+
+For `kind: "permission"`, review the tool's `arguments` and optional `detail`, then send a
+`permission` command with `decision` set to `allow` or `reject`:
+
+```json
+{"cmd":"permission","id":"i3","question_id":"p1","decision":"allow"}
+```
+
+Clients that previously sent `answer` for approvals must switch to `permission`.
+Sending either command to the other question kind returns `wrong_question_kind`.
+To cancel the run, send `{"cmd":"cancel","id":"i4","turn_id":"t1"}`.
+
+Within the same process, retry the original JSON object with the same input ID to receive
+the original receipt. Reusing its ID with changed content returns `id_conflict`.
+A run retains up to 4,096 distinct input IDs of up to 128 characters. Further new IDs receive
+`input_limit`. Receipts expire on process exit. Inputs without an ID retain single-send
+semantics and cannot be retried reliably.
 
 Closing stdin does not cancel the run: parked questions dismiss and the task finishes, so a
 script that writes its commands and closes stdin still gets a result. SIGTERM and Ctrl-C settle

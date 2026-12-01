@@ -97,7 +97,7 @@ async def test_session_id_first_question_answer_and_result(tmp_path, monkeypatch
     turn = await harness.event("turn_started")
     question = await harness.event("question")
     assert question["kind"] == "ask"
-    assert question["questions"] == [{"question": "Proceed?", "choices": ["yes", "no"]}]
+    assert question["questions"] == [{"id": "q0", "question": "Proceed?", "choices": ["yes", "no"]}]
     harness.send({"cmd": "answer", "question_id": question["question_id"], "answers": ["yes"]})
     completed = await harness.event("turn_completed")
     assert completed["turn_id"] == turn["turn_id"]
@@ -147,7 +147,7 @@ async def test_permission_allow_runs_the_tool(tmp_path, monkeypatch):
     assert question["kind"] == "permission" and question["tool"] == "Bash"
     assert question["choices"] == ["allow", "reject"]
     assert question["arguments"] == {"command": "touch allowed"}  # no blind approvals
-    harness.send({"cmd": "answer", "question_id": question["question_id"], "answers": ["allow"]})
+    harness.send({"cmd": "permission", "question_id": question["question_id"], "decision": "allow"})
     await harness.event("turn_completed")
     assert (tmp_path / "allowed").exists()
     await harness.finish()
@@ -156,7 +156,7 @@ async def test_permission_allow_runs_the_tool(tmp_path, monkeypatch):
 async def test_permission_reject_refuses_the_tool(tmp_path, monkeypatch):
     harness = await make_run(monkeypatch, tmp_path, [([bash_call("touch refused")], ""), ([], "done")])
     question = await harness.event("question")
-    harness.send({"cmd": "answer", "question_id": question["question_id"], "answers": ["reject"]})
+    harness.send({"cmd": "permission", "question_id": question["question_id"], "decision": "reject"})
     refused = await harness.event("tool")
     while refused["phase"] != "refused":
         refused = await harness.event("tool")
@@ -341,3 +341,36 @@ def test_wires_prints_supported_protocols(capsys):
     assert capsys.readouterr().out.splitlines() == list(PROVIDER_API_CHOICES)
     assert main(["wires", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == {"wires": list(PROVIDER_API_CHOICES)}
+
+
+async def test_cancelled_ask_and_turn_refuse_further_input(tmp_path, monkeypatch):
+    harness = await make_run(monkeypatch, tmp_path, [([ask_call()], ""), ([], "unexpected")])
+    question = await harness.event("question")
+    turn = question["turn_id"]
+    harness.send({"id": "cancel", "cmd": "cancel", "turn_id": turn})
+    harness.send({"id": "late-answer", "cmd": "answer", "question_id": question["question_id"], "answers": ["yes"]})
+    harness.send({"id": "late-steer", "cmd": "steer", "turn_id": turn, "text": "new task"})
+    assert (await harness.event("input_accepted"))["id"] == "cancel"
+    assert (await harness.event("input_rejected"))["reason"] == "question_cancelled"
+    assert (await harness.event("input_rejected"))["reason"] == "turn_not_active"
+    assert (await harness.event("turn_completed"))["stop_reason"] == "cancelled"
+    await harness.finish()
+    assert harness.model.calls == 1
+
+
+async def test_receipts_survive_capacity_without_reapplying_input(tmp_path, monkeypatch):
+    monkeypatch.setattr("wizolt.ui.headless.inputs.RunInput.MAX_RECEIPTS", 1)
+    harness = await make_run(monkeypatch, tmp_path, [([ask_call()], ""), ([], "done")])
+    question = await harness.event("question")
+    steer = {"cmd": "steer", "turn_id": question["turn_id"], "text": "keep the diff small", "id": "one"}
+    harness.send(steer)
+    accepted = await harness.event("input_accepted")
+    harness.send({**steer, "id": "two", "text": "discard this input"})
+    assert (await harness.event("input_rejected"))["reason"] == "input_limit"
+    harness.send(steer)
+    assert await harness.event("input_accepted") == accepted
+    harness.eof()
+    await harness.event("turn_completed")
+    await harness.finish()
+    messages = str(harness.model.seen[-1])
+    assert messages.count("keep the diff small") == 1 and "discard this input" not in messages

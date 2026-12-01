@@ -24,6 +24,7 @@ from wizolt.config import Config, ConfigFile, RuntimeSettings
 from wizolt.image import UserInput
 from wizolt.providers.sync import CatalogRuntime
 from wizolt.session import SessionSnapshotStore
+from wizolt.ui.headless.inputs import RunInput
 from wizolt.ui.headless.stdio import commands, event_output
 
 if TYPE_CHECKING:
@@ -68,8 +69,7 @@ class HeadlessRun:
         self._emit: Callable[[dict], None] = lambda _event: None
         self._turn: asyncio.Task | None = None
         self._turn_id = uuid.uuid4().hex
-        self._questions: dict[str, asyncio.Future] = {}
-        self._stdin_closed = False
+        self._input: RunInput | None = None
         self._cancelled = False
         self._settled = False
 
@@ -85,6 +85,7 @@ class HeadlessRun:
         if self.json_mode:
             async with event_output(sys.stdout.buffer) as emit:
                 self._emit = emit
+                self._input = RunInput(self._turn_id, emit, self._steer, self.cancel)
                 return await self._run(sys.stdin.buffer)
         return await self._run(None)
 
@@ -113,7 +114,7 @@ class HeadlessRun:
             await agent.start_session()
             stop, result = "cancelled", ""
             if not self._cancelled:
-                self._emit({"event": "turn_started", "turn_id": self._turn_id})
+                self._emit({"event": "turn_started", "session_id": session.uid, "turn_id": self._turn_id})
                 self._turn = asyncio.create_task(self._run_turn(agent, UserInput(self.prompt)))
                 try:
                     result = await self._turn
@@ -240,81 +241,42 @@ class HeadlessRun:
     # -- stdin commands -----------------------------------------------------
 
     async def _read_stdin(self, stream: BinaryIO) -> None:
+        assert self._input is not None
         try:
             async with contextlib.aclosing(commands(stream)) as incoming:
                 async for command in incoming:
-                    self._handle_command(command)
+                    self._input.handle(command)
         except OSError as error:
             self._diagnostic(f"Error reading stdin: {error}")
         finally:
-            self._stdin_closed = True
-            self._resolve_questions(None)
+            self._input.close()
 
-    def _handle_command(self, command: dict) -> None:
-        kind = command.get("cmd")
-        if not isinstance(kind, str):
-            self._diagnostic("Ignoring stdin command without a command name")
-            return
-        if kind == "answer":
-            question_id = str(command.get("question_id") or "")
-            future = self._questions.pop(question_id, None)
-            if future is None:
-                self._diagnostic(f"Ignoring answer for unknown question: {question_id}")
-            elif not future.done():
-                answers = command.get("answers")
-                if isinstance(answers, str):
-                    answers = [answers]
-                future.set_result(answers if isinstance(answers, list) else [])
-        elif kind == "steer":
-            value = command.get("text")
-            text = value.strip() if isinstance(value, str) else ""
-            running = self._turn is not None and not self._turn.done() and not self._cancelled
-            delivered = bool(running and text and command.get("turn_id") == self._turn_id)
-            if delivered and self._session is not None:
-                self._session.enqueue_user_input(text)
-            self._emit({"event": "steer_ack", "turn_id": str(command.get("turn_id") or ""), "delivered": delivered})
-        elif kind == "cancel":
-            self.cancel()
-        else:
-            self._diagnostic(f"Ignoring unknown stdin command: {kind}")
-
-    def _resolve_questions(self, answers: list | None) -> None:
-        for future in self._questions.values():
-            if not future.done():
-                future.set_result(answers)
-        self._questions.clear()
+    def _steer(self, text: str) -> bool:
+        if self._turn is None or self._turn.done() or self._cancelled:
+            return False
+        assert self._session is not None
+        self._session.enqueue_user_input(text)
+        return True
 
     def cancel(self) -> None:
         self._cancelled = True
-        self._resolve_questions(None)
+        if self._input is not None:
+            self._input.close()
         # A second cancellation can interrupt an async cleanup already unwinding (as in ACP).
         if self._turn is not None and not self._turn.done() and not self._turn.cancelling():
             self._turn.cancel()
 
     # -- parked interactions ------------------------------------------------
 
-    async def _park(self, event: dict) -> list | None:
-        if self._stdin_closed:
-            return None  # nobody can answer anymore; dismiss rather than park forever
-        question_id = uuid.uuid4().hex
-        future: asyncio.Future = asyncio.get_running_loop().create_future()
-        self._questions[question_id] = future
-        self._emit({"event": "question", "question_id": question_id, **event})
-        try:
-            return await future
-        finally:
-            self._questions.pop(question_id, None)
-
     async def _question(self, specs: list) -> list[str]:
-        if not self.json_mode:
+        if self._input is None:
             return [DISMISSED] * len(specs)
-        answers = await self._park({"kind": "ask", "questions": [{"question": spec.question, "choices": spec.choices or []} for spec in specs]})
-        if answers is None:
-            return [DISMISSED] * len(specs)
-        return [str(answers[index]) if index < len(answers) else "" for index in range(len(specs))]
+        questions = [{"id": f"q{i}", "question": spec.question, "choices": spec.choices or []} for i, spec in enumerate(specs)]
+        answers = await self._input.park({"kind": "ask", "questions": questions})
+        return answers if answers is not None else [DISMISSED] * len(specs)
 
     async def _permission(self, call: ToolCall, tool: Tool, _remember: bool) -> tuple[bool, str]:
-        if not self.json_mode:
+        if self._input is None:
             return False, ""
         event: dict = {
             "kind": "permission",
@@ -324,6 +286,6 @@ class HeadlessRun:
         }
         if view := tool.approval_view():
             event["detail"] = view.text
-        answers = await self._park(event)
+        answers = await self._input.park(event)
         # A cancel, a closed stdin or a reject is a plain refusal, never a default approve.
         return bool(answers and answers[0] == "allow"), ""

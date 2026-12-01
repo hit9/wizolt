@@ -208,7 +208,8 @@ Examples for scripts
 Put command options after the command name. Use wizolt run --help for all run options.
 The --provider, --model and --wire choices apply to one run.
 Run prints the final answer to stdout. With --json it emits one event per line
-(JSONL) and accepts answer, steer and cancel commands as JSONL on stdin.
+(JSONL) and accepts steer, answer, permission and cancel commands on stdin.
+Send an input id and wait for its input_accepted or input_rejected receipt.
 The session event gives the session_id for --resume. Read turn_completed for
 the result and stop_reason. Failures emit error or turn_failed. Diagnostics go
 to stderr.

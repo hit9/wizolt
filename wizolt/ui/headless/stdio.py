@@ -75,7 +75,7 @@ async def commands(stream: BinaryIO) -> AsyncGenerator[dict, None]:
                     print("Ignoring oversized stdin line", file=sys.stderr)
                 elif pending.strip():
                     try:
-                        command = json.loads(pending)
+                        command = json.loads(pending.decode("utf-8"))
                     except (ValueError, RecursionError):
                         command = None
                     if isinstance(command, dict):
