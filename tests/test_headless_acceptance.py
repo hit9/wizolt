@@ -49,6 +49,16 @@ class StubModel:
         writer.close()
 
 
+def stub_config(tmp_path, server):
+    port = server.sockets[0].getsockname()[1]
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        f'[paths]\ndata_dir = "{tmp_path / "data"}"\n'
+        f'[provider]\nurl = "http://127.0.0.1:{port}/v1"\nkey = "stub-key"\nmodel = "stub-model"\napi = "chat"\nstream = false\n'
+    )
+    return cfg
+
+
 def tool_call(call_id, name, arguments):
     return {"id": call_id, "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}
 
@@ -76,12 +86,7 @@ async def test_script_drives_a_full_turn_and_resumes(tmp_path):
         ]
     )
     server = await asyncio.start_server(stub.handle, "127.0.0.1", 0)
-    port = server.sockets[0].getsockname()[1]
-    cfg = tmp_path / "config.toml"
-    cfg.write_text(
-        f'[paths]\ndata_dir = "{tmp_path / "data"}"\n'
-        f'[provider]\nurl = "http://127.0.0.1:{port}/v1"\nkey = "stub-key"\nmodel = "stub-model"\napi = "chat"\nstream = false\n'
-    )
+    cfg = stub_config(tmp_path, server)
 
     async def start(*extra):
         return await asyncio.create_subprocess_exec(
@@ -147,12 +152,7 @@ async def test_sigterm_settles_the_turn_and_leaves_it_resumable(tmp_path):
         ]
     )
     server = await asyncio.start_server(stub.handle, "127.0.0.1", 0)
-    port = server.sockets[0].getsockname()[1]
-    cfg = tmp_path / "config.toml"
-    cfg.write_text(
-        f'[paths]\ndata_dir = "{tmp_path / "data"}"\n'
-        f'[provider]\nurl = "http://127.0.0.1:{port}/v1"\nkey = "stub-key"\nmodel = "stub-model"\napi = "chat"\nstream = false\n'
-    )
+    cfg = stub_config(tmp_path, server)
 
     async def start(*extra):
         return await asyncio.create_subprocess_exec(
@@ -181,3 +181,47 @@ async def test_sigterm_settles_the_turn_and_leaves_it_resumable(tmp_path):
     finally:
         server.close()
         await server.wait_closed()
+
+
+async def test_redirected_stdio_dismisses_questions_and_flushes_result(tmp_path):
+    stub = StubModel([
+        {"tool_calls": [tool_call("ask-1", "Ask", {"questions": [{"question": "Continue?"}]})]},
+        {"content": "done"},
+    ])
+    server = await asyncio.start_server(stub.handle, "127.0.0.1", 0)
+    async with server:
+        cfg = stub_config(tmp_path, server)
+        commands = tmp_path / "commands.jsonl"
+        commands.write_text('{"cmd":"steer","turn_id":"stale","text":"ignore"}')
+        events = tmp_path / "events.jsonl"
+        with commands.open("rb") as source, events.open("wb") as target:
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "wizolt", "run", "--json", "--config", str(cfg), "go",
+                stdin=source, stdout=target, stderr=_PIPE, cwd=tmp_path,
+            )
+            _, errors = await asyncio.wait_for(proc.communicate(), 30)
+        assert proc.returncode == 0, errors
+        lines = [json.loads(line) for line in events.read_text().splitlines()]
+        assert lines[0]["event"] == "session"
+        assert any(line["event"] == "steer_ack" and not line["delivered"] for line in lines)
+        assert lines[-1]["result"] == "done"
+
+
+async def test_slow_pipe_consumer_gets_complete_terminal_event(tmp_path):
+    answer = "large result " * 40_000
+    stub = StubModel([{"content": answer}])
+    server = await asyncio.start_server(stub.handle, "127.0.0.1", 0)
+    async with server:
+        cfg = stub_config(tmp_path, server)
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "wizolt", "run", "--json", "--config", str(cfg), "go",
+            stdin=asyncio.subprocess.DEVNULL, stdout=_PIPE, stderr=_PIPE, cwd=tmp_path,
+        )
+        await read_event(proc, "turn_started")
+        # Leave the writer with more data than fits in the kernel pipe and asyncio's read buffer.
+        await asyncio.wait_for(proc.stdout.readexactly(1024), 15)
+        await asyncio.sleep(0.1)
+        out, errors = await asyncio.wait_for(proc.communicate(), 30)
+        assert proc.returncode == 0, errors
+        completed = json.loads(out.splitlines()[-1])
+        assert completed["event"] == "turn_completed" and completed["result"] == answer.strip()

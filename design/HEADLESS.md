@@ -11,7 +11,8 @@ its own loop — the same embedding boundary ACP uses — and never imports the 
 `__main__` dispatches `run` and `sessions` before the interactive CLI loads, so the mode pays
 none of the terminal import cost and needs no TTY.
 
-Two modules: `__init__.py` parses the command line and lists sessions; `driver.py` owns one
+`__init__.py` parses the command line, handles signals and lists sessions. `stdio.py` frames JSONL
+on pipes and redirected files, and drains output before exit. `driver.py` owns one
 invocation — session assembly under the store's lease, the `UiHooks` wiring, the stdin command
 reader, the turn task, and the fixed shutdown order (stop the reader, cancel discovery, close
 agent resources, release the lease).
@@ -23,7 +24,7 @@ approvals are `hooks.permission_request`, resume is `load_session` under the wri
 ## Wire contract
 
 stdout is JSONL events only; diagnostics go to stderr. `session` (with `session_id`) is emitted
-before any model or discovery work, so a caller can resume by id even if the run later fails.
+after the initial snapshot is durable and before any model or discovery work, so a caller can resume by id even if the run later fails.
 Then `turn_started`, `message` / `tool` progress, parked `question`s, `steer_ack`s, and exactly
 one terminal event: `turn_completed` (with `result` and `stop_reason`) or `turn_failed`.
 `error` reports assembly failures. Exit codes: 0 end_turn/cancelled, 1 failure, 2 usage.
@@ -43,7 +44,7 @@ commands are diagnosed on stderr, never fatal — the command channel survives a
 - **Approvals share the question channel.** A mutating tool parks a `question` with
   `kind: "permission"`, choices `allow`/`reject`, the call's `arguments` and the tool's approval
   view where it has one — a caller decides per command, not blind. A reject, a cancel, or a
-  closed stdin is a plain refusal — never a default approve. `--yolo` auto-approves. Headless
+  closed stdin is a plain refusal — never a default approve. `--yolo` auto-approves routine tools. Headless
   keeps no approval memory: one invocation is one trust decision.
 - **Closed stdin dismisses, it does not cancel.** EOF sets a flag: questions already parked
   resolve as dismissed, and any question parked *after* EOF dismisses immediately instead of

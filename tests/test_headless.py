@@ -7,6 +7,7 @@ are the real behavior under test.
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import sys
@@ -63,7 +64,7 @@ class Harness:
         sys.stdin, sys.stdout = self._orig_in, self._orig_out
 
 
-async def make_run(monkeypatch, tmp_path, turns, prompt="go", **kwargs):
+async def make_run(monkeypatch, tmp_path, turns, prompt="go", cwd=None, **kwargs):
     data = {"paths": {"data_dir": str(tmp_path / "data")}}
     monkeypatch.setattr("wizolt.config.ConfigFile.load", lambda path=None: data)
     model = FakeModel(turns)
@@ -73,7 +74,7 @@ async def make_run(monkeypatch, tmp_path, turns, prompt="go", **kwargs):
     out_r, out_w = os.pipe()
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=os.fdopen(in_r, "rb", buffering=0)))
     monkeypatch.setattr(sys, "stdout", SimpleNamespace(buffer=os.fdopen(out_w, "wb", buffering=0)))
-    run = HeadlessRun(prompt, cwd=str(tmp_path), **kwargs)
+    run = HeadlessRun(prompt, cwd=cwd or str(tmp_path), **kwargs)
     task = asyncio.create_task(run.run())
     reader = asyncio.StreamReader()
     read_transport, _ = await asyncio.get_running_loop().connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), os.fdopen(out_r, "rb", buffering=0))
@@ -134,7 +135,8 @@ async def test_late_steer_never_starts_a_new_turn(tmp_path, monkeypatch):
     harness = await make_run(monkeypatch, tmp_path, [([], "done")])
     await harness.event("turn_started")
     await harness.event("turn_completed")
-    harness.send({"cmd": "steer", "turn_id": "stale", "text": "too late"})
+    with contextlib.suppress(BrokenPipeError):  # the terminal event may already have closed stdin
+        harness.send({"cmd": "steer", "turn_id": "stale", "text": "too late"})
     await harness.finish()  # exits without a second turn; a late steer is not a new task
     assert harness.model.calls == 1
 
@@ -196,21 +198,35 @@ async def test_resume_continues_the_saved_session(tmp_path, monkeypatch):
     assert "original task" in history and "first answer" in history
     await second.finish()
 
+    elsewhere = tmp_path / "other-project"
+    elsewhere.mkdir()
+    wrong_project = await make_run(monkeypatch, tmp_path, [([], "unexpected")], resume=session["session_id"], cwd=str(elsewhere))
+    assert (await wrong_project.event("error"))["message"]
+    await wrong_project.finish(expected=1)
+    assert wrong_project.model.calls == 0
+
 
 async def test_startup_failure_is_reported_on_the_wire(tmp_path, monkeypatch):
     async def broken(self):
         raise RuntimeError("session hook exploded")
 
-    monkeypatch.setattr("wizolt.agent.engine.Agent.start_session", broken)
-    harness = await make_run(monkeypatch, tmp_path, [([], "done")])
-    failed = await harness.event("turn_failed")
-    assert "session hook exploded" in failed["error"]
-    await harness.finish(expected=1)
+    with monkeypatch.context() as patch:
+        patch.setattr("wizolt.agent.engine.Agent.start_session", broken)
+        harness = await make_run(patch, tmp_path, [([], "done")])
+        sid = (await harness.event("session"))["session_id"]
+        failed = await harness.event("turn_failed")
+        assert "session hook exploded" in failed["error"]
+        await harness.finish(expected=1)
+
+    resumed = await make_run(monkeypatch, tmp_path, [([], "recovered")], resume=sid)
+    assert (await resumed.event("turn_completed"))["result"] == "recovered"
+    await resumed.finish()
 
 
 async def test_oversized_stdin_line_is_ignored_and_the_channel_lives(tmp_path, monkeypatch):
     harness = await make_run(monkeypatch, tmp_path, [([ask_call()], ""), ([], "done")])
     question = await harness.event("question")
+    os.write(harness._in_w, b"[" * 1500 + b"]" * 1500 + b"\n")
     os.set_blocking(harness._in_w, False)
     payload = b"x" * 70000 + b"\n"  # past the stream reader's limit, drained like the ACP transport
     sent = 0
@@ -292,3 +308,26 @@ async def test_sessions_lists_saved_sessions(tmp_path, monkeypatch, capsys):
     assert main(["sessions", "--json"]) == 0
     listed = json.loads(capsys.readouterr().out)
     assert session["session_id"] in [entry["session_id"] for entry in listed["sessions"]]
+
+
+async def test_resume_exposes_retained_subagent_to_tools(tmp_path, monkeypatch):
+    from wizolt.agent.engine import Agent
+    from wizolt.agent.lifecycle import close_agent_resources, create_session
+
+    monkeypatch.setattr("wizolt.config.ConfigFile.load", lambda path=None: {"paths": {"data_dir": str(tmp_path / "data")}})
+    monkeypatch.setattr("wizolt.model.client.ModelClient.request", FakeModel([([], "child result")]).request)
+    root = Agent(create_session(cwd=str(tmp_path)))
+    try:
+        entry = await root.session.subagents.spawn(root.session, "worker", "child task")
+        await entry.task
+        child_uid = entry.agent.session.uid
+    finally:
+        await close_agent_resources(root)
+        root.session.close()
+
+    payload = {"action": "report", "agent_id": child_uid}
+    report = ToolCall("report", "Subagent", [payload], payload=payload)
+    resumed = await make_run(monkeypatch, tmp_path, [([report], ""), ([], "done")], resume=root.session.uid)
+    await resumed.event("turn_completed")
+    assert any("child result" in str(message["content"]) for message in resumed.model.seen[-1] if message.get("tool_call_id") == "report")
+    await resumed.finish()

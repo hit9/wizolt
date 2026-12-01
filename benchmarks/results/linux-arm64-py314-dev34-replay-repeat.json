@@ -1,0 +1,92 @@
+{
+  "workload": "benchmarks/replay.py",
+  "metric": "append_at_5000_write_limit",
+  "repeat": 9,
+  "environment_report": "linux-arm64-py314-dev34-master.json",
+  "sources": {
+    "master": {
+      "revision": "cffc6468aa8c28c9b55b3dbba9e0addd8e0f1f0e",
+      "working_tree": false,
+      "sha256": "486c96b52868bc10fdb85d6d3a48912444e22b9e93ea0b015fc7b50658ba11e2"
+    },
+    "review": {
+      "revision": "9a01c6b26aa5161238905e25814e2bda74d64c60",
+      "working_tree": true,
+      "sha256": "e90ede637710847bf3865ed43940aac023322bca656ef01fd52091041d65dbd8"
+    }
+  },
+  "runs": [
+    {
+      "source": "review",
+      "samples_ms": [
+        1.060792,
+        1.041875,
+        0.93575,
+        0.890083,
+        0.876916,
+        0.920042,
+        0.9325,
+        0.920875,
+        0.926167
+      ],
+      "median_ms": 0.926,
+      "min_ms": 0.877,
+      "max_ms": 1.061,
+      "output_sha256": "908ca02588fd2cfd00a6754919b995b1d7a487aeb69be0a012c84d421fe3d45e"
+    },
+    {
+      "source": "master",
+      "samples_ms": [
+        1.021083,
+        0.936875,
+        0.902625,
+        0.901666,
+        0.876583,
+        0.883125,
+        0.896333,
+        1.009375,
+        0.955916
+      ],
+      "median_ms": 0.903,
+      "min_ms": 0.877,
+      "max_ms": 1.021,
+      "output_sha256": "908ca02588fd2cfd00a6754919b995b1d7a487aeb69be0a012c84d421fe3d45e"
+    },
+    {
+      "source": "master",
+      "samples_ms": [
+        1.382916,
+        1.076084,
+        1.079833,
+        0.980375,
+        0.928125,
+        0.889625,
+        0.878791,
+        0.878875,
+        0.876292
+      ],
+      "median_ms": 0.928,
+      "min_ms": 0.876,
+      "max_ms": 1.383,
+      "output_sha256": "908ca02588fd2cfd00a6754919b995b1d7a487aeb69be0a012c84d421fe3d45e"
+    },
+    {
+      "source": "review",
+      "samples_ms": [
+        1.011209,
+        0.93675,
+        1.037417,
+        0.946834,
+        0.892542,
+        0.914458,
+        0.887917,
+        0.892792,
+        0.911042
+      ],
+      "median_ms": 0.914,
+      "min_ms": 0.888,
+      "max_ms": 1.037,
+      "output_sha256": "908ca02588fd2cfd00a6754919b995b1d7a487aeb69be0a012c84d421fe3d45e"
+    }
+  ]
+}

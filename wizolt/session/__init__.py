@@ -747,7 +747,7 @@ class Session:
         self._snapshot_gate_loop = loop
         return gate
 
-    async def save_snapshot(self) -> str:
+    async def save_snapshot(self, *, allow_empty: bool = False) -> str:
         """Persist this session, serialized against its own concurrent saves.
 
         Session owns the persistence boundary; callers should not depend on the snapshot store. The
@@ -763,7 +763,7 @@ class Session:
             self.ensure_ownership()
             self.refresh_name()
             store = SessionSnapshotStore(self)
-            plan = store.plan()
+            plan = store.plan(allow_empty=allow_empty)
             if plan is None:
                 return ""
             receipt = await run_blocking(plan.execute, commit=lambda receipt: store.commit(plan, receipt))

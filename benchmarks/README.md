@@ -9,6 +9,16 @@ document any retained cost. Update `baselines/` and this README's reference befo
 never accept a regression merely by replacing the baseline. If the environment or workload changed,
 remeasure the previous reference revision too so the comparison remains meaningful.
 
+## dev34 branch review
+
+The [local master](results/linux-arm64-py314-dev34-master.json) at `cffc6468` and the
+[reviewed tree](results/linux-arm64-py314-dev34-review.json) over `9a01c6b2` ran the same
+workloads on Linux ARM64 with CPython 3.14.7 and nine samples per timing metric.
+All 12 output digests matched. Appending at the 5,000-write replay limit rose from
+0.978 to 1.159 ms in the full suite. In an [isolated repeat](results/linux-arm64-py314-dev34-replay-repeat.json),
+the medians were 0.926 and 0.914 ms for dev34 and 0.903 and 0.928 ms for master.
+The initial 18.5% increase did not repeat. The two-width memory probe retained 285 additional bytes.
+
 ## Master reference after dev33
 
 The [merged master reference](baselines/linux-arm64-py314-master-dev33.json) measures `907360f3`

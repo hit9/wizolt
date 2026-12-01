@@ -10,31 +10,26 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import os
-import signal
 import sys
 import uuid
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import TYPE_CHECKING, BinaryIO
 
 from wizolt.agent.engine import Agent
 from wizolt.agent.hooks import ToolEvent
 from wizolt.agent.lifecycle import close_agent_resources, create_session, load_session
-from wizolt.base import DISMISSED, ConfigError, WizoltError, run_blocking
+from wizolt.base import DISMISSED, WizoltError, run_blocking
 from wizolt.config import Config, ConfigFile, RuntimeSettings
 from wizolt.image import UserInput
 from wizolt.providers.sync import CatalogRuntime
-from wizolt.session import SessionBusyError
+from wizolt.session import SessionSnapshotStore
+from wizolt.ui.headless.stdio import commands, event_output
 
 if TYPE_CHECKING:
     from wizolt.base import ToolCall
     from wizolt.session import Session
     from wizolt.tools.base import Tool
-
-
-class _WriteProtocol(asyncio.Protocol):
-    def connection_made(self, transport: asyncio.BaseTransport) -> None:
-        self.transport = transport
 
 
 class HeadlessRun:
@@ -53,21 +48,15 @@ class HeadlessRun:
         self.json_mode = json_mode
         self.cwd = cwd or os.getcwd()
         self._session: Session | None = None
-        self._agent: Agent | None = None
-        self._write: asyncio.WriteTransport | None = None
+        self._emit: Callable[[dict], None] = lambda _event: None
         self._turn: asyncio.Task | None = None
         self._turn_id = uuid.uuid4().hex
         self._questions: dict[str, asyncio.Future] = {}
-        self._final_text = ""
         self._stdin_closed = False
         self._cancelled = False
         self._settled = False
 
     # -- wire ---------------------------------------------------------------
-
-    def _emit(self, event: dict) -> None:
-        if self.json_mode and self._write is not None:
-            self._write.write((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
 
     @staticmethod
     def _diagnostic(message: str) -> None:
@@ -76,59 +65,49 @@ class HeadlessRun:
     # -- lifecycle ----------------------------------------------------------
 
     async def run(self) -> int:
-        loop = asyncio.get_running_loop()
-        reader: asyncio.StreamReader | None = None
-        read_pipe = None
         if self.json_mode:
-            self._write, _ = await loop.connect_write_pipe(_WriteProtocol, sys.stdout.buffer)
-            reader = asyncio.StreamReader()
-            read_pipe, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
+            async with event_output(sys.stdout.buffer) as emit:
+                self._emit = emit
+                return await self._run(sys.stdin.buffer)
+        return await self._run(None)
+
+    async def _run(self, stdin: BinaryIO | None) -> int:
         try:
-            session = self._open_session()
-        except (ConfigError, WizoltError, SessionBusyError, OSError) as error:
+            session = await self._open_session()
+        except Exception as error:  # noqa: BLE001 - assembly failures are protocol errors.
             self._diagnostic(f"Error: {error}")
             self._emit({"event": "error", "message": str(error)})
-            if read_pipe is not None:
-                read_pipe.close()
-            if self._write is not None:
-                self._write.close()
             return 1
         self._session = session
-        # The session id goes out before any model or discovery work, so a caller can resume by
-        # it even if this run later fails.
-        self._emit({"event": "session", "session_id": session.uid, "cwd": session.cwd, "resumed": bool(self.resume)})
         agent: Agent | None = None
         discovery: asyncio.Task | None = None
         stdin_task: asyncio.Task | None = None
         try:
-            try:
-                agent = Agent(session)
-                self._agent = agent
-                self._wire(agent)
-                discovery = asyncio.create_task(self._discover(session)) if session.mcp is not None else None
-                stdin_task = asyncio.create_task(self._read_stdin(reader)) if reader is not None else None
-                for sig in (signal.SIGTERM, signal.SIGINT):
-                    with contextlib.suppress(NotImplementedError, ValueError):
-                        loop.add_signal_handler(sig, self._cancel)
-                if not session.resumed and session.skills is not None:
-                    await run_blocking(session.skills.reload)
-                await agent.start_session()
-                if self._cancelled:
-                    # A signal or cancel command landed during startup; honor it before any model work.
-                    self._settled = True
-                    self._emit({"event": "turn_completed", "turn_id": self._turn_id, "stop_reason": "cancelled", "result": ""})
-                    return 0
+            self._emit({"event": "session", "session_id": session.uid, "cwd": session.cwd, "resumed": session.resumed})
+            agent = Agent(session)
+            self._wire(agent)
+            discovery = asyncio.create_task(session.mcp.discover_auto()) if session.mcp is not None else None
+            stdin_task = asyncio.create_task(self._read_stdin(stdin)) if stdin is not None else None
+            if session.resumed and session.subagents is not None:
+                for problem in await session.subagents.restore():
+                    self._diagnostic(problem)
+            elif session.skills is not None:
+                await run_blocking(session.skills.reload)
+            await agent.start_session()
+            stop, result = "cancelled", ""
+            if not self._cancelled:
                 self._emit({"event": "turn_started", "turn_id": self._turn_id})
-                self._turn = asyncio.create_task(self._run_turn(UserInput(self.prompt)))
-                stop = await self._turn
-            except asyncio.CancelledError:
-                if self._turn is None or not self._turn.cancelled():
-                    raise  # the run task itself was cancelled; _settle still settles the turn
-                stop = "cancelled"
+                self._turn = asyncio.create_task(self._run_turn(agent, UserInput(self.prompt)))
+                try:
+                    result = await self._turn
+                    stop = "end_turn"
+                except asyncio.CancelledError:
+                    if not self._cancelled:
+                        raise
             self._settled = True
-            self._emit({"event": "turn_completed", "turn_id": self._turn_id, "stop_reason": stop, "result": self._final_text})
-            if not self.json_mode and self._final_text:
-                print(self._final_text)
+            self._emit({"event": "turn_completed", "turn_id": self._turn_id, "stop_reason": stop, "result": result})
+            if not self.json_mode and result:
+                print(result)
             return 0
         except Exception as error:  # noqa: BLE001 - startup and turn failures are reported on the wire, not raised at the caller.
             self._settled = True
@@ -136,12 +115,16 @@ class HeadlessRun:
             self._diagnostic(f"Error: {error}")
             return 1
         finally:
-            await self._settle(agent, discovery, stdin_task, read_pipe)
+            await self._settle(agent, discovery, stdin_task)
 
-    def _open_session(self) -> Session:
+    async def _open_session(self) -> Session:
         if not self.resume:
             session = create_session(path=self.config_path, yolo=self.yolo, cwd=self.cwd)
-            session.ensure_ownership()
+            try:
+                await session.save_snapshot(allow_empty=True)
+            except BaseException:
+                session.close()
+                raise
             return session
         uid = self.resume
         if os.path.basename(uid) != uid:
@@ -149,14 +132,12 @@ class HeadlessRun:
         data = ConfigFile.load(self.config_path)
         catalog = CatalogRuntime(Config.data_dir_from(data))
         config = Config.from_dict(data, policy=catalog.policy, path=ConfigFile.resolve_path(self.config_path))
+        if not os.path.isfile(SessionSnapshotStore.session_path(config.data_dir, self.cwd, uid)):
+            raise WizoltError(f"Unknown session for this working directory: {uid}")
         settings = RuntimeSettings.from_dict(data, yolo=self.yolo)
         return load_session(uid, config=config, settings=settings, cwd=self.cwd, catalog=catalog)
 
-    async def _discover(self, session: Session) -> None:
-        if session.mcp is not None:
-            await session.mcp.discover_auto()
-
-    async def _settle(self, agent: Agent | None, discovery: asyncio.Task | None, stdin_task: asyncio.Task | None, read_pipe) -> None:
+    async def _settle(self, agent: Agent | None, discovery: asyncio.Task | None, stdin_task: asyncio.Task | None) -> None:
         if self._turn is not None:
             if not self._turn.done():
                 self._turn.cancel()
@@ -168,17 +149,15 @@ class HeadlessRun:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
         if agent is not None:
-            with contextlib.suppress(Exception):
+            try:
                 await close_agent_resources(agent, reason="prompt_input_exit")
+            except Exception as error:  # noqa: BLE001 - still release the session lease.
+                self._diagnostic(f"Error closing agent: {error}")
         try:
             if self._session is not None:
                 self._session.close()
         except Exception as error:  # noqa: BLE001 - a failed close is diagnosed, never allowed to skip transport shutdown.
             self._diagnostic(f"Error closing session: {error}")
-        if read_pipe is not None:
-            read_pipe.close()
-        if self._write is not None:
-            self._write.close()
 
     # -- engine seams -------------------------------------------------------
 
@@ -190,20 +169,19 @@ class HeadlessRun:
         hooks.question_fn = self._question
         hooks.permission_request = self._permission
         agent.output_fn = self._message
-        agent.final_output_fn = self._final
         agent.tools.output_fn = lambda _output: None
         agent.tools.input_fn = self._no_input
 
-    async def _run_turn(self, user_input: UserInput) -> str:
-        assert self._agent is not None and self._session is not None
+    async def _run_turn(self, agent: Agent, user_input: UserInput) -> str:
+        session = agent.session
         while True:
-            await self._agent.run(user_input)
+            result = await agent.run(user_input)
             # Input can arrive after the last model request has claimed the inbox; it still
             # belongs to this turn, exactly as the terminal's typed-ahead path treats it.
-            pending = next((item for item in self._session.pending_user_inputs if not item.next_turn and not item.commands), None)
+            pending = next((item for item in session.pending_user_inputs if not item.next_turn and not item.commands), None)
             if pending is None:
-                return "end_turn"
-            self._session.pending_user_inputs.remove(pending)
+                return result
+            session.pending_user_inputs.remove(pending)
             user_input = pending.user_input()
 
     def _message(self, text: str) -> None:
@@ -211,10 +189,6 @@ class HeadlessRun:
         # the wire contract ends at turn_completed/turn_failed.
         if text and not self._settled:
             self._emit({"event": "message", "turn_id": self._turn_id, "text": text})
-
-    def _final(self, text: str) -> None:
-        self._final_text = text
-        self._message(text)
 
     def _tool_event(self, event: ToolEvent) -> None:
         update: dict = {"event": "tool", "turn_id": self._turn_id, "call_id": event.call_id, "name": event.name, "phase": event.phase}
@@ -229,46 +203,22 @@ class HeadlessRun:
 
     # -- stdin commands -----------------------------------------------------
 
-    async def _read_stdin(self, reader: asyncio.StreamReader) -> None:
-        while True:
-            eof = False
-            try:
-                line = await reader.readuntil(b"\n")
-            except asyncio.IncompleteReadError as error:
-                line = error.partial
-                eof = True
-            except asyncio.LimitOverrunError as error:
-                # Drain exactly one oversized line, as the ACP transport does; the channel lives on.
-                while True:
-                    await reader.readexactly(error.consumed)
-                    try:
-                        await reader.readuntil(b"\n")
-                        break
-                    except asyncio.LimitOverrunError as overrun:
-                        error = overrun
-                    except asyncio.IncompleteReadError:
-                        eof = True
-                        break
-                self._diagnostic("Ignoring oversized stdin line")
-                if eof:
-                    break
-                continue
-            if line.strip():
-                try:
-                    command = json.loads(line)
-                except ValueError:
-                    self._diagnostic("Ignoring malformed stdin line (expected JSON)")
-                else:
-                    if isinstance(command, dict):
-                        self._handle_command(command)
-            if eof:
-                break
-        # The caller closed stdin: parked interactions dismiss, the turn itself runs on.
-        self._stdin_closed = True
-        self._resolve_questions(None)
+    async def _read_stdin(self, stream: BinaryIO) -> None:
+        try:
+            async with contextlib.aclosing(commands(stream)) as incoming:
+                async for command in incoming:
+                    self._handle_command(command)
+        except OSError as error:
+            self._diagnostic(f"Error reading stdin: {error}")
+        finally:
+            self._stdin_closed = True
+            self._resolve_questions(None)
 
     def _handle_command(self, command: dict) -> None:
         kind = command.get("cmd")
+        if not isinstance(kind, str):
+            self._diagnostic("Ignoring stdin command without a command name")
+            return
         if kind == "answer":
             question_id = str(command.get("question_id") or "")
             future = self._questions.pop(question_id, None)
@@ -280,14 +230,15 @@ class HeadlessRun:
                     answers = [answers]
                 future.set_result(answers if isinstance(answers, list) else [])
         elif kind == "steer":
-            text = str(command.get("text") or "").strip()
-            running = self._turn is not None and not self._turn.done()
+            value = command.get("text")
+            text = value.strip() if isinstance(value, str) else ""
+            running = self._turn is not None and not self._turn.done() and not self._cancelled
             delivered = bool(running and text and command.get("turn_id") == self._turn_id)
             if delivered and self._session is not None:
                 self._session.enqueue_user_input(text)
             self._emit({"event": "steer_ack", "turn_id": str(command.get("turn_id") or ""), "delivered": delivered})
         elif kind == "cancel":
-            self._cancel()
+            self.cancel()
         else:
             self._diagnostic(f"Ignoring unknown stdin command: {kind}")
 
@@ -297,7 +248,7 @@ class HeadlessRun:
                 future.set_result(answers)
         self._questions.clear()
 
-    def _cancel(self) -> None:
+    def cancel(self) -> None:
         self._cancelled = True
         self._resolve_questions(None)
         # A second cancellation can interrupt an async cleanup already unwinding (as in ACP).

@@ -193,7 +193,7 @@ class SessionSnapshotStore:
     def __init__(self, session: Session):
         self.session = session
 
-    def plan(self) -> SnapshotWritePlan | None:
+    def plan(self, *, allow_empty: bool = False) -> SnapshotWritePlan | None:
         """Freeze one save on the loop. None when there is nothing worth writing yet.
 
         Everything the write needs is serialized here -- the lines, the paths, the asset-reference
@@ -203,7 +203,7 @@ class SessionSnapshotStore:
         rather than half-appearing in this one."""
 
         session = self.session
-        if not session._snapshot_saved and not SessionSnapshotCodec.has_content(session):
+        if not allow_empty and not session._snapshot_saved and not SessionSnapshotCodec.has_content(session):
             return None
         lease = session.assert_ownership()
         blobs: dict[str, str] = {}

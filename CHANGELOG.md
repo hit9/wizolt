@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Headless JSONL supports redirected files and drains buffered events before exit. Announced session IDs can be resumed after startup failure. Resume checks the working directory and restores saved subagents.
+
 - The default session retention window is now 60 days (`runtime.session_retention_days`, was 7); `0` still keeps sessions indefinitely.
 - Add a headless frontend for scripts and bots: `wizolt run --json "task"` runs one session over plain pipes (no TTY, no PTY, no ACP) and emits JSONL events — session id first, then turn progress, parked questions, steering acknowledgements and the final result; diagnostics stay on stderr. stdin answers questions and approvals (`answer`), corrects the running turn (`steer`, acknowledged delivered or not, never a new task once the turn ended) and cancels. `wizolt run --resume <id>` continues a saved session in a new process; `wizolt sessions --json` lists them. Without `--json`, `run` prints only the final answer. See [Headless runs](https://wizolt.readthedocs.io/headless.html).
 - Fix ACP `session/load` replay showing empty tool cards: the durable transcript strips tool bodies, so replay now reads the retained result text from the session; a call with no stored result replays as failed instead of completed.

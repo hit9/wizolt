@@ -52,7 +52,7 @@ blindly. Answer it:
 
 `answers` is a list aligned with the questions; a single string works for one question. A
 reject, a cancel, or closing stdin refuses the tool — wizolt never approves by default.
-`--yolo` skips approvals entirely.
+`--yolo` skips routine approvals. Actions that require explicit permission, such as spawning a subagent, still ask.
 
 To correct the task mid-flight, send the `turn_id` from `turn_started`:
 

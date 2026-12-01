@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
+import signal
 import sys
 from datetime import UTC, datetime
 
@@ -33,22 +35,31 @@ def main(argv: list[str] | None = None) -> int:
         print("Error: a prompt is required", file=sys.stderr)
         return 2
     from wizolt.__main__ import configure_logging
-    from wizolt.base import ConfigError, WizoltError
-    from wizolt.session import SessionBusyError
+    from wizolt.base import WizoltError
 
     configure_logging()
     from wizolt.ui.headless.driver import HeadlessRun
 
     run = HeadlessRun(args.prompt, config_path=args.config, yolo=args.yolo, resume=args.resume, json_mode=args.json)
+
+    async def drive() -> int:
+        loop = asyncio.get_running_loop()
+        with contextlib.ExitStack() as handlers:
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                with contextlib.suppress(ValueError):  # signals belong to the main thread
+                    previous = signal.signal(sig, lambda *_: loop.call_soon_threadsafe(run.cancel))
+                    handlers.callback(signal.signal, sig, previous)
+            return await run.run()
+
     try:
-        return asyncio.run(run.run())
-    except (ConfigError, WizoltError, SessionBusyError) as error:
+        return asyncio.run(drive())
+    except (WizoltError, OSError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
 
 
 def _sessions(config_path: str | None, json_mode: bool, all_projects: bool) -> int:
-    from wizolt.base import ConfigError, WizoltError
+    from wizolt.base import WizoltError
     from wizolt.config import Config, ConfigFile
     from wizolt.session import SessionSnapshotStore
 
@@ -57,7 +68,7 @@ def _sessions(config_path: str | None, json_mode: bool, all_projects: bool) -> i
         data_dir = Config.data_dir_from(data)
         cwd = "" if all_projects else os.getcwd()
         entries = SessionSnapshotStore.list_sessions(data_dir, cwd, all_projects=all_projects)
-    except (ConfigError, WizoltError, OSError) as error:
+    except (WizoltError, OSError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
     if json_mode:
