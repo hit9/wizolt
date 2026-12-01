@@ -83,7 +83,7 @@ async def test_script_drives_a_full_turn_and_resumes(tmp_path):
     stub = StubModel(
         [
             {"tool_calls": [tool_call("bash-1", "Bash", {"command": "sleep 0.6"})]},
-            {"tool_calls": [tool_call("ask-1", "Ask", {"questions": [{"question": "Proceed?", "choices": ["yes", "no"]}, {"question": "Which versions?"}]})]},
+            {"tool_calls": [tool_call("ask-1", "Ask", {"questions": [{"question": "Proceed?", "choices": ["yes", "no"], "previews": ["Apply the fix", "Explain only"], "recommended": 0}, {"question": "Which versions?"}]})]},
             {"content": "fixed it"},
             {"content": "continued"},
         ]
@@ -124,6 +124,8 @@ async def test_script_drives_a_full_turn_and_resumes(tmp_path):
         wrong = {"id": "business", "cmd": "answer", "question_id": approval["question_id"], "answers": ["allow"]}
         await receipt(wrong, "wrong_question_kind")
         steer = {"id": "s1", "cmd": "steer", "turn_id": turn["turn_id"], "text": "先解释原因"}
+        invalid = await receipt({**steer, "id": "x" * 129}, "invalid_id")
+        assert invalid["turn_id"] == turn["turn_id"]
         await receipt({**steer, "id": "stale", "turn_id": "old"}, "turn_not_active")
         accepted = await receipt(steer)
         assert accepted["turn_id"] == turn["turn_id"]
@@ -135,6 +137,8 @@ async def test_script_drives_a_full_turn_and_resumes(tmp_path):
 
         question = await read_event(proc, "question")
         assert question["kind"] == "ask" and question["turn_id"] == turn["turn_id"]
+        assert question["questions"][0]["recommended"] == 0
+        assert question["questions"][0]["previews"] == ["Apply the fix", "Explain only"]
         proc.stdin.write(b"yes\n")
         q0, q1 = (q["id"] for q in question["questions"])
         # Retry an earlier rejection after its question has already settled.

@@ -200,7 +200,11 @@ class Subagents:
                 try:
                     session = await run_blocking(
                         lambda uid=uid: SessionSnapshotStore.load(
-                            uid, config=deepcopy(self.root.session.config), settings=replace(self.root.session.settings), cwd=self.root.session.cwd
+                            uid,
+                            config=deepcopy(self.root.session.config),
+                            settings=replace(self.root.session.settings),
+                            cwd=self.root.session.cwd,
+                            project_only=True,
                         )
                     )
                     await self._attach(session, str(item.get("parent", self.root.session.uid)), str(item.get("instruction", "")))
@@ -433,7 +437,9 @@ class Subagents:
         if item is None:
             raise ToolError(f"Unknown agent: {uid}")
         root = self.root.session
-        session = await run_blocking(lambda: SessionSnapshotStore.load(uid, config=deepcopy(root.config), settings=replace(root.settings), cwd=root.cwd))
+        session = await run_blocking(
+            lambda: SessionSnapshotStore.load(uid, config=deepcopy(root.config), settings=replace(root.settings), cwd=root.cwd, project_only=True)
+        )
         return session, item
 
     async def report(self, uid: str) -> str:

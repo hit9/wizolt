@@ -36,9 +36,9 @@ class RunInput:
         if "id" in command:
             key = command["id"]
             if not isinstance(key, str) or not key.strip() or len(key) > 128:
-                self.emit({"event": "input_rejected", "reason": "invalid_id"})
-                return
-            reason = self._once(key, command)
+                reason = "invalid_id"
+            else:
+                reason = self._once(key, command)
         else:
             reason = self._apply(command)
             if command.get("cmd") == "steer":

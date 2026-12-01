@@ -89,7 +89,9 @@ delivery is **unconfirmed**.
 
 For a `question` with `kind: "ask"`, copy its `question_id` and answer each item by its
 `id`. An item with choices takes one of the advertised strings. An item with no choices
-takes free text. An ordered list of answers, or a string for a single question, also works.
+takes free text. A question can include Markdown `previews` in choice order and a zero-based
+`recommended` index. Send the choice text in your answer. An ordered list of answers, or a
+string for a single question, also works.
 
 ```json
 {"cmd":"answer","id":"i2","question_id":"a1","answers":{"q0":"yes","q1":"the last two versions"}}

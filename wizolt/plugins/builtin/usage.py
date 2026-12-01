@@ -367,7 +367,14 @@ def provider_entries(data: dict) -> dict[str, dict]:
     if not isinstance(root, dict):
         return {}
     named = {name: value for name, value in root.items() if name != "active" and isinstance(value, dict)}
-    return named or {str(root.get("active", "default")): root}
+    active = str(root.get("active", "default"))
+    # These subtables belong to a flat provider. An explicitly selected named entry
+    # can also be called "headers" or "models" when connection settings live inside it.
+    if named.keys() <= {"headers", "extra_body", "models", "compaction"} and (
+        active not in named or any(isinstance(root.get(field), str) for field in ("url", "model", "key"))
+    ):
+        return {active: root}
+    return named
 
 
 def load_secrets(path: Path) -> dict[str, str]:

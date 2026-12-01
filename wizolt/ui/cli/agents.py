@@ -223,7 +223,9 @@ class AgentsFrontend:
         if (runtime := self.runtimes.get(uid)) is not None:
             return runtime
         root = self.root.loop.session
-        session = await run_blocking(lambda: SessionSnapshotStore.load(uid, config=deepcopy(root.config), settings=replace(root.settings), cwd=root.cwd))
+        session = await run_blocking(
+            lambda: SessionSnapshotStore.load(uid, config=deepcopy(root.config), settings=replace(root.settings), cwd=root.cwd, project_only=True)
+        )
         try:
             session.listed = False
             session.subagents = self.group  # read for group-wide statusbar counts only

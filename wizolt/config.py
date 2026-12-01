@@ -474,11 +474,8 @@ class Config:
         policy = policy or bundled_policy()
         provider_root = cls.table(data, "provider")
         active = cls.str(provider_root, "active", "default")
-        providers = {
-            name: ProviderConfig.from_dict(value, policy=policy) for name, value in provider_root.items() if name != "active" and isinstance(value, dict)
-        }
-        if not providers:
-            providers = {active: ProviderConfig.from_dict(provider_root, policy=policy)}
+        entries = ConfigFile.provider_entries(data) or {active: {}}
+        providers = {name: ProviderConfig.from_dict(dict(entry), policy=policy) for name, entry in entries.items()}
         if active not in providers:
             raise ConfigError(f"provider.active `{active}` does not exist")
         paths = cls.table(data, "paths")
@@ -890,7 +887,14 @@ model = ""
         if not isinstance(root, MutableMapping):
             return {}
         named = {name: value for name, value in root.items() if name != "active" and isinstance(value, MutableMapping)}
-        return named or {str(root.get("active", "default")): root}
+        active = str(root.get("active", "default"))
+        # These subtables belong to a flat provider. An explicitly selected named entry
+        # can also be called "headers" or "models" when connection settings live inside it.
+        if named.keys() <= {"headers", "extra_body", "models", "compaction"} and (
+            active not in named or any(isinstance(root.get(field), str) for field in ("url", "model", "key"))
+        ):
+            return {active: root}
+        return named
 
     @staticmethod
     def set_runtime(path: str, key: str, value: str | bool) -> None:

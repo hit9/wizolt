@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Resume by project reads the selected snapshot under its lease, including when two projects have the same session ID. Headless Ask events include optional choice previews and the recommended index. Rejections for invalid string input IDs echo the ID and target so callers can match the receipt.
+- Flat provider configurations keep nested headers, model overrides, compaction settings and request fields together. Secret lookup, key migration and the usage plugin recognize the same provider.
+
 - Headless runs preserve the caller’s terminal blocking mode and accept literal Unicode attachment markers in text. A disconnected stdout pipe now interrupts a pending run and releases its session for resume.
 
 - Headless runs accept `--prompt-file PATH`, show a pending reply template on malformed stdin and return exit code 1 with `stop_reason: "step_limit"` at the agent step limit. Terminal turn events include the last main request model and wire, per-run usage and cumulative session usage.

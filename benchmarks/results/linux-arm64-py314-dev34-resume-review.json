@@ -1,0 +1,46 @@
+{
+  "workload": "One wizolt run -c --json subprocess through exit with stdin held open, one saved two-message session per project and one localhost StubModel reply (tests/test_headless_acceptance.py). One warm-up per revision, then nine alternating pairs from local temporary source copies.",
+  "system": "Linux",
+  "machine": "aarch64",
+  "python": "3.14.7",
+  "before_revision": "b7a9fcf096836d41ae3a8c444359d4f2c8e5a87c",
+  "after_file_sha256": {
+    "wizolt/agent/lifecycle.py": "961c6fe58b5cbc4d7832adc164f0d3278a30135c70e54bec3fdee81291b057ad",
+    "wizolt/agent/subagents.py": "f0a77a27b9449f039aeb22b371c391c6e0051b96586b5dccb21ab9fd2c6fd61f",
+    "wizolt/config.py": "afd7bc1d6e53615f503f184367ce41317b63340c1c3c0fd58148105f7678d1db",
+    "wizolt/plugins/builtin/usage.py": "bee0baa3074636c6e8ec62fa2bfc4040b001fe95758cc3f707faec6d5b0e39ec",
+    "wizolt/session/store.py": "2e7bb28b85dab57f11ca52735fda19e9ca7f9ab2b276bb57df0313f93cfc13f9",
+    "wizolt/ui/acp/server.py": "9581d074b98e0065d819bc98fa0c5047aed4341cae3c80bbd5a33197b984f46a",
+    "wizolt/ui/cli/agents.py": "e1c59e902f0a3c13ec3358764092690a5bd1aa8d2b290ae5137bde29158f6865",
+    "wizolt/ui/headless/driver.py": "954e97d466263b926c0ceeb731c07f0ad4c892a39de74dcf98cd65f32a2c1fcf",
+    "wizolt/ui/headless/inputs.py": "294a57da42d9dd16024ad7334ebe63477d51d47dd9913cc7dcb9bd53e45e5fde"
+  },
+  "samples_ms": {
+    "before": [
+      657.852,
+      673.053,
+      682.366,
+      686.617,
+      671.225,
+      685.194,
+      698.406,
+      666.559,
+      658.838
+    ],
+    "after": [
+      659.585,
+      658.383,
+      707.327,
+      677.507,
+      675.958,
+      648.425,
+      681.045,
+      716.852,
+      692.112
+    ]
+  },
+  "median_ms": {
+    "before": 673.053,
+    "after": 677.507
+  }
+}

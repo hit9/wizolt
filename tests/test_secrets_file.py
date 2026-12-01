@@ -33,7 +33,7 @@ def test_keys_come_from_the_secrets_file_beside_the_config(tmp_path):
 
 
 def test_a_flat_provider_block_takes_the_key_under_its_active_name(tmp_path):
-    config = write(tmp_path / "config.toml", '[provider]\nurl = "u"\nmodel = "m"\n')
+    config = write(tmp_path / "config.toml", '[provider]\nurl = "u"\nmodel = "m"\nheaders = { x-route = "local" }\n')
     write(tmp_path / "secrets.toml", 'default = "sk-flat"\n')
 
     assert keys(config) == {"default": "sk-flat"}
@@ -44,6 +44,12 @@ def test_a_key_written_in_the_config_wins_and_an_empty_one_falls_back(tmp_path):
     write(tmp_path / "secrets.toml", 'a = "sk-old"\nb = "sk-b"\n')
 
     assert keys(config) == {"a": "sk-inline", "b": "sk-b", "c": ""}
+
+
+def test_a_named_provider_can_share_a_name_with_a_nested_setting(tmp_path):
+    config = write(tmp_path / "config.toml", '[provider]\nactive = "headers"\n[provider.headers]\nurl = "u"\nmodel = "m"\n')
+    write(tmp_path / "secrets.toml", 'headers = "sk-named"\n')
+    assert keys(config) == {"headers": "sk-named"}
 
 
 def test_without_a_secrets_file_the_config_loads_as_before(tmp_path):
@@ -123,13 +129,15 @@ def test_migration_moves_config_keys_into_secrets_and_keeps_both_files_layout(tm
 
 
 def test_migration_creates_a_private_secrets_file_and_keeps_the_configs_mode(tmp_path):
-    config = write(tmp_path / "config.toml", '[provider]\nurl = "u"\nkey = "sk-flat"\n')
+    config = write(tmp_path / "config.toml", '[provider]\nurl = "u"\nkey = "sk-flat"\nextra_body = { key = "payload-key" }\n')
     config.chmod(0o640)
 
     assert ConfigFile.migrate_keys(str(config)) == ["default"]
+    assert "sk-flat" not in config.read_text()
     assert stat.S_IMODE(os.stat(tmp_path / "secrets.toml").st_mode) == 0o600
     assert stat.S_IMODE(os.stat(config).st_mode) == 0o640
     assert keys(config) == {"default": "sk-flat"}
+    assert Config.from_dict(ConfigFile.load(str(config))).provider.extra_body == {"key": "payload-key"}
 
 
 def test_migration_without_config_keys_writes_nothing(tmp_path):

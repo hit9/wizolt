@@ -11,6 +11,11 @@ remeasure the previous reference revision too so the comparison remains meaningf
 
 ## dev34 branch review
 
+The [resume comparison](results/linux-arm64-py314-dev34-resume-review.json) starts
+`wizolt run -c --json` with one saved conversation and a localhost model reply. Across nine
+paired Linux ARM64 / CPython 3.14.7 runs, median time through exit was 673.1 ms at
+`b7a9fcf0` and 677.5 ms with project-scoped snapshot lookup.
+
 The [CLI subprocess comparison](results/linux-arm64-py314-dev34-cli-review.json) measures one
 fresh `wizolt run --json` through exit with stdin held open and a localhost model reply.
 On Linux ARM64 with CPython 3.14.7, the medians across nine paired runs were 636.2 ms at

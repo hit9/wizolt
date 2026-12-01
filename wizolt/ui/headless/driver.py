@@ -30,6 +30,7 @@ from wizolt.ui.headless.stdio import commands, event_output
 if TYPE_CHECKING:
     from wizolt.base import ToolCall
     from wizolt.session import Session
+    from wizolt.tools.ask import AskSpec
     from wizolt.tools.base import Tool
 
 
@@ -197,14 +198,12 @@ class HeadlessRun:
         data = ConfigFile.load(self.config_path)
         data_dir = Config.data_dir_from(data)
         uid = SessionSnapshotStore.resolve_uid("latest", data_dir, self.cwd) if self.last else self.resume
-        if not uid or os.path.basename(uid) != uid:
+        if not uid:
             raise WizoltError("resume requires a session id")
         catalog = CatalogRuntime(data_dir)
         config = Config.from_dict(data, policy=catalog.policy, path=ConfigFile.resolve_path(self.config_path))
-        if not os.path.isfile(SessionSnapshotStore.session_path(config.data_dir, self.cwd, uid)):
-            raise WizoltError(f"Unknown session for this working directory: {uid}")
         settings = RuntimeSettings.from_dict(data, yolo=self.yolo)
-        return load_session(uid, config=config, settings=settings, cwd=self.cwd, catalog=catalog)
+        return load_session(uid, config=config, settings=settings, cwd=self.cwd, catalog=catalog, project_only=True)
 
     async def _settle(self, agent: Agent | None, discovery: asyncio.Task | None, stdin_task: asyncio.Task | None) -> None:
         if self._turn is not None:
@@ -308,10 +307,17 @@ class HeadlessRun:
 
     # -- parked interactions ------------------------------------------------
 
-    async def _question(self, specs: list) -> list[str]:
+    async def _question(self, specs: list[AskSpec]) -> list[str]:
         if self._input is None:
             return [DISMISSED] * len(specs)
-        questions = [{"id": f"q{i}", "question": spec.question, "choices": spec.choices or []} for i, spec in enumerate(specs)]
+        questions = []
+        for i, spec in enumerate(specs):
+            item: dict = {"id": f"q{i}", "question": spec.question, "choices": spec.choices or []}
+            if spec.previews is not None:
+                item["previews"] = spec.previews
+            if spec.recommended is not None:
+                item["recommended"] = spec.recommended
+            questions.append(item)
         answers = await self._input.park({"kind": "ask", "questions": questions})
         return answers if answers is not None else [DISMISSED] * len(specs)
 

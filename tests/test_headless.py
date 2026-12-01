@@ -396,3 +396,34 @@ async def test_receipts_survive_capacity_without_reapplying_input(tmp_path, monk
     await harness.finish()
     messages = str(harness.model.seen[-1])
     assert messages.count("keep the diff small") == 1 and "discard this input" not in messages
+
+async def test_resume_uses_current_project_when_session_ids_collide(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from wizolt.config import Config
+    from wizolt.session import Session, SessionSnapshotStore
+
+    data = str(tmp_path / "data")
+    paths = {}
+    for name in ("first", "second"):
+        cwd = tmp_path / name
+        cwd.mkdir()
+        session = Session(uid="saved-session", cwd=str(cwd), config=Config(data_dir=data))
+        try:
+            session.messages.append({"role": "user", "content": f"history from {name}"})
+            await session.save_snapshot()
+        finally:
+            session.close()
+        paths[name] = Path(SessionSnapshotStore.session_path(data, str(cwd), session.uid))
+
+    first_match = Path(SessionSnapshotStore.find_session_path(data, "saved-session"))
+    target = next(name for name, path in paths.items() if path != first_match)
+    untouched = first_match.read_bytes()
+    for options in ({"resume": "saved-session"}, {"last": True}):
+        run = await make_run(monkeypatch, tmp_path, [([], "ok")], cwd=str(tmp_path / target), **options)
+        event = await run.event("session")
+        await run.event("turn_completed")
+        await run.finish()
+        assert event["cwd"] == str(tmp_path / target)
+        assert f"history from {target}" in str(run.model.seen)
+        assert first_match.read_bytes() == untouched

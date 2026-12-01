@@ -45,6 +45,8 @@ def load_session(
     cwd: str = "",
     catalog: CatalogRuntime | None = None,
     lease: SessionLease | None = None,
+    *,
+    project_only: bool = False,
 ) -> Session:
     """Open a stored session for writable use, under its exclusive ownership lease.
 
@@ -67,14 +69,14 @@ def load_session(
         if settings is None:
             settings = RuntimeSettings()
         cwd = cwd or os.getcwd()
-        resolved = SessionSnapshotStore.resolve_uid(uid, config.data_dir, cwd)
+        if lease is not None and lease.uid == uid and not project_only:
+            # The interactive picker has already reserved one concrete project log.
+            path = lease.identity
+        else:
+            path = SessionSnapshotStore.resolve_path(uid, config.data_dir, cwd, project_only=project_only)
+        resolved = os.path.basename(path).removesuffix(".jsonl")
         if subagent_root_uid(resolved) != resolved:
             raise WizoltError(f"cannot resume a subagent directly; resume its main session: {resolved}")
-        path = SessionSnapshotStore.find_session_path(config.data_dir, resolved)
-        if not path:
-            raise WizoltError(
-                f"Session snapshot not found: {resolved} under {SessionSnapshotStore.path_for(config.data_dir, SessionSnapshotStore.PROJECTS_DIR)}"
-            )
         if lease is None:
             lease = SessionLease.acquire(config.data_dir, path)
         lease.assert_owned(path)
@@ -84,7 +86,7 @@ def load_session(
             raise WizoltError(
                 f"Session snapshot not found: {resolved} under {SessionSnapshotStore.path_for(config.data_dir, SessionSnapshotStore.PROJECTS_DIR)}"
             )
-        session = SessionSnapshotStore.load(resolved, config=config, settings=settings, cwd=cwd)
+        session = SessionSnapshotStore.load_path(path, config=config, settings=settings, cwd=cwd)
         session.catalog = catalog
         session.adopt_ownership(lease, path)
         bootstrap_features(session)

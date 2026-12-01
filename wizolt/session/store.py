@@ -586,17 +586,33 @@ class SessionSnapshotStore:
         )
 
     @classmethod
-    def load(cls, uid: str, config: Config, settings: RuntimeSettings, cwd: str = "") -> Session:
-        """Decode an inspection snapshot. Writable callers must already own the family lease
-        and attach it before execution; acquiring after this read would permit stale saves.
-        Use agent.lifecycle.load_session for public writable resume."""
+    def resolve_path(cls, uid: str, data_dir: str, cwd: str, *, project_only: bool) -> str:
+        """Resolve an exact project ID or an interactive search to its concrete log."""
+        resolved = uid if project_only else cls.resolve_uid(uid, data_dir, cwd)
+        if resolved and os.path.basename(resolved) == resolved:
+            local = cls.session_path(data_dir, cwd, resolved)
+            if os.path.isfile(local):
+                return local
+        if project_only or uid in {"latest", "last"}:
+            raise WizoltError(f"Unknown session for this working directory: {uid}")
+        path = cls.find_session_path(data_dir, resolved)
+        if not path:
+            raise WizoltError(f"Session snapshot not found: {resolved} under {cls.path_for(data_dir, cls.PROJECTS_DIR)}")
+        return path
+
+    @classmethod
+    def load(cls, uid: str, config: Config, settings: RuntimeSettings, cwd: str = "", *, project_only: bool = False) -> Session:
+        """Read an inspection snapshot. Use agent.lifecycle.load_session for writable resume."""
+        cwd = cwd or os.getcwd()
+        path = cls.resolve_path(uid, config.data_dir, cwd, project_only=project_only)
+        return cls.load_path(path, config, settings, cwd)
+
+    @classmethod
+    def load_path(cls, path: str, config: Config, settings: RuntimeSettings, cwd: str) -> Session:
+        """Decode this exact log. Writable callers hold its family lease throughout the read."""
         from wizolt.session import QueuedInput, Session, local_timestamp
 
-        cwd = cwd or os.getcwd()
-        uid = cls.resolve_uid(uid, config.data_dir, cwd)
-        path = cls.find_session_path(config.data_dir, uid)
-        if not path:
-            raise WizoltError(f"Session snapshot not found: {uid} under {cls.path_for(config.data_dir, cls.PROJECTS_DIR)}")
+        uid = os.path.basename(path).removesuffix(".jsonl")
         data, blobs, header = cls.read_merged(path)
         messages = SessionSnapshotCodec.persistable_messages(data.get("messages", []))
         tool_records = SessionSnapshotCodec.tool_records(data.get("tool_records", []))

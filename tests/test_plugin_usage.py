@@ -500,7 +500,7 @@ async def test_the_flat_provider_block_is_read_under_its_active_name(wires, tmp_
     # A config that still keeps its provider inline: the block takes the name `active` gives it,
     # and a secret under that name fills the key the block leaves out.
     wires.answers[DEEPSEEK_BALANCE] = deepseek("110", "10", "100")
-    config = f'[provider]\n{active}url = "{DEEPSEEK}"\n'
+    config = f'[provider]\n{active}url = "{DEEPSEEK}"\nheaders = {{ x-route = "work" }}\n'
     assert plain(await usage_plugin.usage(configured(tmp_path, config, secrets), {})) == f"DeepSeek API ({name})\nbalance  ¥110.00  (granted ¥10.00 + topped up ¥100.00)  ok"
     assert wires.calls == [(DEEPSEEK_BALANCE, "from-secrets")]
 

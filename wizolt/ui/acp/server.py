@@ -376,10 +376,8 @@ class AcpServer:
             raise RpcError(INVALID_REQUEST, "Session already active")
         assert self._connection is not None
         config, settings, catalog = self._load_config()
-        if not os.path.isfile(SessionSnapshotStore.session_path(config.data_dir, cwd, session_id)):
-            raise RpcError(INVALID_PARAMS, "Unknown session for this cwd")
         try:
-            session = load_session(session_id, config=config, settings=settings, cwd=cwd, catalog=catalog)
+            session = load_session(session_id, config=config, settings=settings, cwd=cwd, catalog=catalog, project_only=True)
         except SessionBusyError as error:
             raise RpcError(INVALID_REQUEST, str(error)) from error
         except WizoltError as error:
