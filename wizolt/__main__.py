@@ -202,6 +202,7 @@ Examples for scripts
   wizolt models --provider work --json
   wizolt run --provider work --model MODEL_ID --wire chat "Review this diff"
   wizolt run --json "Summarize the changes"
+  wizolt run --prompt-file task.md --json
   wizolt run -c "Continue the latest task in this project"
   wizolt run --resume SESSION_ID "Continue this saved task"
 
@@ -214,9 +215,11 @@ For a permission question, replace QUESTION_ID and choose "allow" or "reject".
 See wizolt run --help for Ask choices, mid-turn steering and cancellation.
 Send an input id and wait for its input_accepted or input_rejected receipt.
 The session event gives the session_id for --resume. Read turn_completed for
-the result and stop_reason. Failures emit error or turn_failed. Diagnostics go
-to stderr.
-Run exit codes: 0 completed or cancelled, 1 failed, 2 invalid arguments.
+the result and stop_reason. turn_completed and turn_failed include model, wire,
+usage for this run, and session_usage. Startup errors emit error. Diagnostics
+go to stderr.
+Run exit codes: 0 completed or cancelled, 1 failed or hit the step limit,
+2 invalid arguments.
 sessions, providers, models and wires each print one JSON object with --json."""
 
 

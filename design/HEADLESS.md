@@ -28,7 +28,7 @@ stdout is JSONL events only; diagnostics go to stderr. `session` (with `session_
 after the initial snapshot is durable and before any model or discovery work, so a caller can resume by id even if the run later fails.
 Then `turn_started`, `message` / `tool` progress, parked `question`s, input receipts, and exactly
 one terminal event: `turn_completed` (with `result` and `stop_reason`) or `turn_failed`.
-`error` reports assembly failures. Exit codes: 0 end_turn/cancelled, 1 failure, 2 usage.
+`error` reports assembly failures. Exit codes: 0 end_turn/cancelled, 1 step_limit/failure, 2 usage. The engine marks a step-limit stop at the loop boundary.
 
 stdin receives `answer`, `permission`, `steer` and `cancel`. Framing errors go to stderr.
 Parsed commands receive a receipt. For an identified command, admission and receipt recording
@@ -38,7 +38,7 @@ the lifetime of the process.
 
 ## Decisions
 
-- **One turn per process.** The prompt is an argument; the process exits when the turn settles.
+- **One turn per process.** The prompt comes from an argument or a UTF-8 file; the process exits when the turn settles.
   A steer accepted for the active turn joins its queue. Admission checks the turn ID and task
   state. A writer racing shutdown can see EOF before a receipt and must report an unconfirmed delivery.
 - **Ask and permission share pending-request IDs, with distinct reply commands.** The command

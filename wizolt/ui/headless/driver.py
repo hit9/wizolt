@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import sys
 import uuid
@@ -31,6 +32,19 @@ if TYPE_CHECKING:
     from wizolt.base import ToolCall
     from wizolt.session import Session
     from wizolt.tools.base import Tool
+
+
+def _usage(session: Session) -> dict[str, int]:
+    # Both counters belong to this agent. Child sessions keep their own usage.
+    main, compaction = session.usage, session.compaction_usage
+    return {
+        "calls": main.calls + compaction.calls,
+        "prompt_tokens": main.prompt_tokens + compaction.prompt_tokens,
+        "completion_tokens": main.completion_tokens + compaction.completion_tokens,
+        "total_tokens": main.total_tokens + compaction.total_tokens,
+        "cached_prompt_tokens": main.cached_prompt_tokens + compaction.cached_prompt_tokens,
+        "cache_write_prompt_tokens": main.cache_write_prompt_tokens + compaction.cache_write_prompt_tokens,
+    }
 
 
 class HeadlessRun:
@@ -97,6 +111,8 @@ class HeadlessRun:
             self._emit({"event": "error", "message": str(error)})
             return 1
         self._session = session
+        before = _usage(session)
+        event: dict | None = None
         agent: Agent | None = None
         discovery: asyncio.Task | None = None
         stdin_task: asyncio.Task | None = None
@@ -118,22 +134,39 @@ class HeadlessRun:
                 self._turn = asyncio.create_task(self._run_turn(agent, UserInput(self.prompt)))
                 try:
                     result = await self._turn
-                    stop = "end_turn"
+                    stop = "step_limit" if agent.step_limit_reached else "end_turn"
+                    if agent.step_limit_reached and session.pending_user_inputs:
+                        # A correction may have arrived during the engine's final checkpoint.
+                        await session.save_snapshot()
                 except asyncio.CancelledError:
                     if not self._cancelled:
                         raise
-            self._settled = True
-            self._emit({"event": "turn_completed", "turn_id": self._turn_id, "stop_reason": stop, "result": result})
+            event = {"event": "turn_completed", "turn_id": self._turn_id, "stop_reason": stop, "result": result}
             if not self.json_mode and result:
                 print(result)
-            return 0
-        except Exception as error:  # noqa: BLE001 - startup and turn failures are reported on the wire, not raised at the caller.
-            self._settled = True
-            self._emit({"event": "turn_failed", "turn_id": self._turn_id, "error": str(error)})
+            status = 1 if stop == "step_limit" else 0
+        except Exception as error:  # noqa: BLE001 - startup and turn failures are reported on the wire.
+            event = {"event": "turn_failed", "turn_id": self._turn_id, "error": str(error)}
             self._diagnostic(f"Error: {error}")
-            return 1
+            status = 1
         finally:
-            await self._settle(agent, discovery, stdin_task)
+            self._settled = True
+            try:
+                if self.json_mode and event is not None:
+                    totals = _usage(session)
+                    model, wire = (agent.model.last_turn_route if agent else None) or (None, None)
+                    self._emit(
+                        {
+                            **event,
+                            "model": model,
+                            "wire": wire,
+                            "usage": {key: value - before[key] for key, value in totals.items()},
+                            "session_usage": totals,
+                        }
+                    )
+            finally:
+                await self._settle(agent, discovery, stdin_task)
+        return status
 
     async def _open_session(self) -> Session:
         if self.resume or self.last:
@@ -213,6 +246,8 @@ class HeadlessRun:
         session = agent.session
         while True:
             result = await agent.run(user_input)
+            if agent.step_limit_reached:
+                return result
             # Input can arrive after the last model request has claimed the inbox; it still
             # belongs to this turn, exactly as the terminal's typed-ahead path treats it.
             pending = next((item for item in session.pending_user_inputs if not item.next_turn and not item.commands), None)
@@ -245,7 +280,13 @@ class HeadlessRun:
         try:
             async with contextlib.aclosing(commands(stream)) as incoming:
                 async for command in incoming:
-                    self._input.handle(command)
+                    if command is not None:
+                        self._input.handle(command)
+                        continue
+                    self._diagnostic("Ignoring malformed stdin line (expected JSON object)")
+                    if template := self._input.reply_template():
+                        self._diagnostic("Replace the placeholder values and send this JSON line.")
+                        self._diagnostic(json.dumps(template, ensure_ascii=True))
         except OSError as error:
             self._diagnostic(f"Error reading stdin: {error}")
         finally:

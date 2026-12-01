@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Headless runs accept `--prompt-file PATH`, show a pending reply template on malformed stdin and return exit code 1 with `stop_reason: "step_limit"` at the agent step limit. Terminal turn events include the last main request model and wire, per-run usage and cumulative session usage.
+
 - Headless JSONL inputs accept caller IDs and return replayable delivery receipts. Ask validates the whole batch before resuming. Approval clients must now send `cmd: "permission"` with `decision: "allow"` or `"reject"`.
 
 - `wizolt --help` includes the CLI command map, script examples, JSON output formats and headless exit codes. `wizolt run --help` shows JSONL input examples for tool approvals, Ask choices, mid-turn steering and cancellation.

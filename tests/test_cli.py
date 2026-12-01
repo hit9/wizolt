@@ -344,3 +344,24 @@ def test_py_compile():
 
     for source in sorted(Path("wizolt").glob("*.py")):
         py_compile.compile(str(source), doraise=True)
+
+
+@pytest.mark.parametrize("contents", [None, b" \n", b"\xff"])
+def test_headless_unreadable_or_blank_prompt_file_is_a_usage_error(tmp_path, capsys, contents):
+    path = tmp_path / "task"
+    if contents is not None:
+        path.write_bytes(contents)
+    assert_code = None
+    try:
+        assert_code = cli.main(["run", "--json", "--prompt-file", str(path)])
+    except SystemExit as exc:
+        assert_code = exc.code
+    assert assert_code == 2
+    output = capsys.readouterr()
+    assert output.err and not output.out
+
+
+def test_headless_requires_one_prompt_source(tmp_path):
+    with pytest.raises(SystemExit) as rejected:
+        cli.main(["run", "--prompt-file", str(tmp_path / "task"), "second task"])
+    assert rejected.value.code == 2

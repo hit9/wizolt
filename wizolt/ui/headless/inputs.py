@@ -118,6 +118,18 @@ class RunInput:
         pending.future.set_result(answers)
         return ""
 
+    def reply_template(self) -> dict | None:
+        if len(self._pending) != 1:
+            return None
+        key, pending = next(iter(self._pending.items()))
+        if pending.future.done():
+            return None
+        target = {"id": uuid.uuid4().hex, "question_id": key}
+        if pending.event["kind"] == "permission":
+            return {"cmd": "permission", **target, "decision": "<allow or reject>"}
+        answers = {q["id"]: "COPY_CHOICE" if q["choices"] else "YOUR_ANSWER" for q in pending.event["questions"]}
+        return {"cmd": "answer", **target, "answers": answers}
+
     async def park(self, event: dict) -> list[str] | None:
         if self._closed:
             return None

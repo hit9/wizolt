@@ -96,7 +96,9 @@ async def test_script_drives_a_full_turn_and_resumes(tmp_path):
         )
 
     try:
-        proc = await start("fix the tests")
+        task = tmp_path / "task with spaces.md"
+        task.write_text("排查失败的测试\n保留已有修改", encoding="utf-8")
+        proc = await start("--prompt-file", str(task))
         stderr1 = asyncio.create_task(proc.stderr.read())  # keep the pipe drained so diagnostics never block the child
         session = await read_event(proc, "session")
         sid = session["session_id"]
@@ -107,6 +109,7 @@ async def test_script_drives_a_full_turn_and_resumes(tmp_path):
         assert approval["kind"] == "permission"
         assert approval["arguments"] == {"command": "sleep 0.6"}
         assert turn["session_id"] == sid and approval["turn_id"] == turn["turn_id"]
+        proc.stdin.write(b"allow\n")
 
         async def receipt(command, reason=None):
             send(proc, command)
@@ -130,6 +133,7 @@ async def test_script_drives_a_full_turn_and_resumes(tmp_path):
 
         question = await read_event(proc, "question")
         assert question["kind"] == "ask" and question["turn_id"] == turn["turn_id"]
+        proc.stdin.write(b"yes\n")
         q0, q1 = (q["id"] for q in question["questions"])
         # Retry an earlier rejection after its question has already settled.
         await receipt(wrong, "wrong_question_kind")
@@ -149,8 +153,15 @@ async def test_script_drives_a_full_turn_and_resumes(tmp_path):
         assert completed["stop_reason"] == "end_turn"
         assert completed["result"] == "fixed it"
         assert await asyncio.wait_for(proc.wait(), 15) == 0
-        await stderr1
+        hints = [json.loads(line) for line in (await stderr1).splitlines() if line.startswith(b"{")]
+        assert [(h["cmd"], h["question_id"]) for h in hints] == [("permission", approval["question_id"]), ("answer", question["question_id"])]
+        assert hints[0]["decision"] not in ("allow", "reject")
+        assert set(hints[1]["answers"]) == {q0, q1}
+        assert completed["model"] == "stub-model" and completed["wire"] == "chat"
+        assert completed["usage"] == completed["session_usage"]
+        assert completed["usage"]["total_tokens"] == 6
         assert len(stub.requests) == 3
+        assert any(m.get("content") == task.read_text() for m in stub.requests[0]["messages"])
         assert json.dumps(stub.requests[1]["messages"], ensure_ascii=False).count("先解释原因") == 1
         answers_seen = json.dumps(stub.requests[2]["messages"], ensure_ascii=False)
         assert "最近两个版本" in answers_seen and "yes" in answers_seen
@@ -162,6 +173,7 @@ async def test_script_drives_a_full_turn_and_resumes(tmp_path):
         assert resumed["session_id"] == sid and resumed["resumed"] is True
         completed2 = await read_event(proc2, "turn_completed")
         assert completed2["result"] == "continued"
+        assert completed2["usage"]["total_tokens"] == 2 and completed2["session_usage"]["total_tokens"] == 8
         assert await asyncio.wait_for(proc2.wait(), 15) == 0
         await stderr2
         assert "fixed it" in json.dumps(stub.requests[3])
@@ -358,3 +370,32 @@ async def test_provider_and_model_listings(tmp_path):
         assert json.loads(await run("models", "--provider", "work", "--json")) == {"models": ["work-model", "extra", "remote"]}
         assert paths == [b"/v1/models"]
         assert not list((tmp_path / "data").rglob("*.jsonl"))
+
+
+async def test_step_limit_exit_and_resume(tmp_path):
+    limit_text = "Stopped after max_agent_steps=1"
+    stub = StubModel([{"tool_calls": [tool_call("ask-1", "Ask", {"questions": [{"question": "Which file?"}]})]}, {"content": limit_text}])
+    server = await asyncio.start_server(stub.handle, "127.0.0.1", 0)
+    async with server:
+        cfg = stub_config(tmp_path, server)
+        with cfg.open("a") as config:
+            config.write("\n[runtime]\nmax_agent_steps = 1\n")
+        async def start(*args):
+            return await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "wizolt", "run", "--json", "--config", str(cfg), *args,
+                stdin=_PIPE, stdout=_PIPE, stderr=_PIPE, cwd=tmp_path,
+            )
+
+        proc = await start("review the file")
+        question = await read_event(proc, "question")
+        send(proc, {"cmd": "steer", "id": "s", "turn_id": question["turn_id"], "text": "explain the cause first"})
+        assert (await read_event(proc, "input_accepted"))["id"] == "s"
+        send(proc, {"cmd": "answer", "id": "a", "question_id": question["question_id"], "answers": {"q0": "file.txt"}})
+        stopped = await read_event(proc, "turn_completed")
+        assert await asyncio.wait_for(proc.wait(), 15) == 1
+        assert (stopped["event"], stopped["stop_reason"], stopped["result"]) == ("turn_completed", "step_limit", limit_text)
+        resumed = await start("-c", "summarize")
+        completed = await read_event(resumed, "turn_completed")
+        assert await asyncio.wait_for(resumed.wait(), 15) == 0
+        assert (completed["stop_reason"], completed["result"]) == ("end_turn", limit_text)
+        assert "explain the cause first" in json.dumps(stub.requests[-1]["messages"])

@@ -108,6 +108,7 @@ class Agent:
         # Sources the provider's own search reported during the last turn, in the order they appeared.
         # The UI renders them under the answer; the turn's stored messages are left untouched.
         self.turn_sources: list[Json] = []
+        self.step_limit_reached = False
         # How many times Stop hooks sent the model back this turn (see stop_redirected).
         self._stop_redirects = 0
         self._session_started = False
@@ -179,6 +180,7 @@ class Agent:
         self.session._active_runs += 1
         self._active_task = asyncio.current_task()
         self._active_loop = asyncio.get_running_loop()
+        self.step_limit_reached = False
         self.session.state.last_turn_status = "running"
         self.session.state.last_turn_error = ""
         self.session.state.turn_elapsed = 0.0
@@ -372,6 +374,7 @@ class Agent:
                 transcript_messages.extend(SessionSnapshotCodec.transcript_messages(tool_messages))
                 self.raise_if_cancelled()
                 await self.checkpoint_turn(turn_messages, transcript_messages)
+            self.step_limit_reached = True
             stopped = f"Stopped after max_agent_steps={self.session.settings.max_steps}"
             (self.final_output_fn or self.output_fn)(stopped)
             self.finish_turn(turn_messages, transcript_messages, {"role": "assistant", "content": stopped})

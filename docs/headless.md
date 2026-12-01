@@ -8,6 +8,7 @@ process when it wants to. Run `wizolt --help` for a command overview and example
 
 ```bash
 wizolt run --json "check why the tests fail"
+wizolt run --json --prompt-file task.md
 wizolt providers --json
 wizolt models --provider work --json
 wizolt wires --json
@@ -15,6 +16,9 @@ wizolt run --provider work --model my-model --wire chat "review the change"
 wizolt sessions --json
 wizolt run --resume <session-id> --json "fix it the way you described"
 ```
+
+Pass the initial task as a positional argument or use `--prompt-file PATH` for a UTF-8 text file.
+With either form, stdin stays available for approvals, answers and corrections.
 
 Use `--provider NAME` to select a configured provider, `--model MODEL` to select its model,
 and `--wire PROTOCOL` to select the request protocol. Run `wizolt wires` to see the choices.
@@ -45,19 +49,26 @@ stays safe to parse.
 | `question` | wizolt needs your input; see below. |
 | `input_accepted` / `input_rejected` | Receipt for an input. Echoes its `id` and target. Rejections include a `reason`. |
 | `steer_ack` | Delivery status for an older client sending a steer without an `id`. |
-| `turn_completed` | The task ended: `stop_reason` (`end_turn` or `cancelled`) and `result`, the final answer. |
+| `turn_completed` | The task ended: `stop_reason` (`end_turn`, `cancelled` or `step_limit`) and `result`, the final answer. |
 | `turn_failed` | The task failed: `error`. |
 | `error` | The session could not be opened (unknown id, busy, bad config). |
 
-The process exits after the terminal event: 0 on success or cancellation, 1 on failure, 2 on a
-usage error. The `session` line arrives before any model work, so you can resume by id even if
+Both `turn_completed` and `turn_failed` report the `model` and `wire` of the last main-model
+request attempted, or `null` if none was attempted. `usage` counts this invocation and
+`session_usage` includes earlier saved turns. Both report calls, prompt, completion, total
+and cached prompt tokens, and cache-write prompt tokens. They include usage reported for the
+main session’s vision and compaction requests. Subagents have separate counters.
+
+The process exits with 0 on success or cancellation, 1 on failure or `step_limit`, and 2 on a
+usage error. A step limit keeps the partial work resumable. The `session` line arrives before any model work, so you can resume by id even if
 the run later fails.
 
 ## Answering and correcting
 
 Start `wizolt run --json "task"` with stdin and stdout piped. Leave stdin open and read
 stdout as the process runs. Write one UTF-8 JSON object plus a newline per input, and flush
-your writer. Use a unique string `id` for each new input.
+your writer. If you enter a malformed line while exactly one question is waiting, stderr prints
+a reply template with its question ID. Fill in its values and resend. Use a unique string `id` for each new input.
 
 To steer, copy the `turn_id` from `turn_started`:
 

@@ -161,6 +161,7 @@ class ModelClient:
         # The effective model the last compaction summary ran on; "" when the last compaction fell
         # back to deterministic trimming or never ran. Recorded on the HistorySegment by callers.
         self.last_compaction_model = ""
+        self.last_turn_route: tuple[str, str] | None = None
         # model.request bookkeeping: the last logical request's ID, the one a manual retry replaces,
         # and whether a response-replacing plugin currently owns what the user sees.
         self._last_request = ""
@@ -403,6 +404,8 @@ class ModelClient:
 
     async def _transport_request(self, messages: list[Json], tools: list[Json] | None, provider: ProviderConfig | None) -> tuple[Json, list[ToolCall], str]:
         """The provider attempts behind one logical request, with bounded transport retries."""
+        route = provider if provider is not None else self.session.config.provider
+        self.last_turn_route = (route.model, self.resolved(route).api)
         state = self.session.state
         state.model_retry_reason = ""
         try:

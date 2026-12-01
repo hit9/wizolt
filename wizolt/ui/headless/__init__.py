@@ -16,6 +16,7 @@ import signal
 import sys
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 
 RUN_INPUT_HELP = """Reply or add instructions while wizolt run --json is running
   Paste one complete JSON object into the running terminal and press Enter.
@@ -37,7 +38,12 @@ RUN_INPUT_HELP = """Reply or add instructions while wizolt run --json is running
 
   Choose a fresh id for each new input. Delivery is confirmed by input_accepted
   with that id. On input_rejected, read reason. To retry an unconfirmed input
-  in the same process, resend the same object with the same id."""
+  in the same process, resend the same object with the same id.
+  If one question is pending, malformed input prints a reply template on stderr.
+
+  Read turn_completed for result and stop_reason. A step_limit exits with code 1
+  and you can continue with --resume SESSION_ID. Both turn_completed and
+  turn_failed include model, wire, usage for this run, and session_usage."""
 
 
 def _nonempty(value: str) -> str:
@@ -77,9 +83,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--provider", type=_nonempty, help="Use this configured provider for this run")
     parser.add_argument("--model", type=_nonempty, help="Use this model for this run")
     parser.add_argument("--wire", choices=PROVIDER_API_CHOICES, help="Use this request protocol for this run")
-    parser.add_argument("prompt", nargs="?", default="", help="Task text (required)")
+    task = parser.add_mutually_exclusive_group(required=True)
+    task.add_argument("prompt", nargs="?", help="Task text")
+    task.add_argument("--prompt-file", type=Path, metavar="PATH", help="Read the task from a UTF-8 file")
     args = parser.parse_args(rest)
-    if not args.prompt.strip():
+    try:
+        prompt = args.prompt_file.read_text(encoding="utf-8") if args.prompt_file is not None else args.prompt
+    except (OSError, UnicodeError) as error:
+        parser.error(f"cannot read prompt file {args.prompt_file}: {error}")
+    if not prompt.strip():
         print("Error: a prompt is required", file=sys.stderr)
         return 2
     from wizolt.__main__ import configure_logging
@@ -89,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     from wizolt.ui.headless.driver import HeadlessRun
 
     run = HeadlessRun(
-        args.prompt,
+        prompt,
         config_path=args.config,
         yolo=args.yolo,
         resume=args.resume,

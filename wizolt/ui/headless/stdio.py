@@ -49,8 +49,8 @@ async def event_output(stream: BinaryIO) -> AsyncIterator[Callable[[dict], None]
             await protocol.closed  # buffered frames must reach the pipe before asyncio.run exits
 
 
-async def commands(stream: BinaryIO) -> AsyncGenerator[dict, None]:
-    """Discard an oversized frame through its newline, including across read boundaries."""
+async def commands(stream: BinaryIO) -> AsyncGenerator[dict | None, None]:
+    """Yield a command or None for malformed input. Discard oversized lines through their newline."""
     transport = None
     reader = None
     mode = os.fstat(stream.fileno()).st_mode
@@ -78,10 +78,7 @@ async def commands(stream: BinaryIO) -> AsyncGenerator[dict, None]:
                         command = json.loads(pending.decode("utf-8"))
                     except (ValueError, RecursionError):
                         command = None
-                    if isinstance(command, dict):
-                        yield command
-                    else:
-                        print("Ignoring malformed stdin line (expected JSON object)", file=sys.stderr)
+                    yield command if isinstance(command, dict) else None
                 pending.clear()
                 oversized = False
             if not chunk:
