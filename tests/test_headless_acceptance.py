@@ -19,9 +19,10 @@ class StubModel:
     def __init__(self, responses):
         self.responses = list(responses)
         self.requests = []
+        self.paths = []
 
     async def handle(self, reader, writer):
-        await reader.readline()  # request line
+        self.paths.append((await reader.readline()).decode().split()[1])
         headers = {}
         while True:
             line = await reader.readline()
@@ -225,3 +226,63 @@ async def test_slow_pipe_consumer_gets_complete_terminal_event(tmp_path):
         assert proc.returncode == 0, errors
         completed = json.loads(out.splitlines()[-1])
         assert completed["event"] == "turn_completed" and completed["result"] == answer.strip()
+
+
+async def test_run_uses_selected_route_and_preserves_saved_choices(tmp_path):
+    from wizolt.agent.lifecycle import load_session
+    from wizolt.config import Config, ConfigFile
+    from wizolt.session.overrides import record_provider_override
+
+    default, work = StubModel([]), StubModel([])
+    default_server = await asyncio.start_server(default.handle, "127.0.0.1", 0)
+    work_server = await asyncio.start_server(work.handle, "127.0.0.1", 0)
+    async with default_server, work_server:
+        cfg = tmp_path / "config.toml"
+        entries = []
+        for name, server in (("default", default_server), ("work", work_server)):
+            port = server.sockets[0].getsockname()[1]
+            api = "responses" if name == "default" else "chat"
+            entries.append(
+                f'[provider.{name}]\nurl = "http://127.0.0.1:{port}/v1"\n'
+                f'key = "stub"\nmodel = "{name}-model"\napi = "{api}"\nstream = false\n'
+            )
+        data_dir = str(tmp_path / "data")
+        cfg.write_text(f'[paths]\ndata_dir = "{data_dir}"\n' + "".join(entries))
+
+        async def run(*args, cwd=tmp_path, expected=0):
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "wizolt", "run", "--json", "--config", str(cfg), *args, "go",
+                stdin=asyncio.subprocess.DEVNULL, stdout=_PIPE, stderr=_PIPE, cwd=cwd,
+            )
+            out, errors = await asyncio.wait_for(proc.communicate(), 30)
+            assert proc.returncode == expected, errors
+            return [json.loads(line) for line in out.splitlines()]
+
+        assert (await run("--provider", "missing", expected=1))[0]["event"] == "error"
+        assert (await run("-c", expected=1))[0]["event"] == "error"
+        assert await run("--wire", "missing", expected=2) == []
+        first = await run("--provider", "work", "--model", "fresh-override")
+        sid = first[0]["session_id"]
+        assert [req["model"] for req in work.requests] == ["fresh-override"]
+
+        # Record the same durable choices as an interactive /provider and /model switch.
+        config = Config.from_dict(ConfigFile.load(str(cfg)))
+        session = load_session(sid, config=config, cwd=str(tmp_path))
+        try:
+            config.active_provider = "work"
+            record_provider_override(session, "active_provider", "work")
+            record_provider_override(session, "model", "saved-model")
+            await session.save_snapshot()
+        finally:
+            session.close()
+
+        other_project = tmp_path / "other"
+        other_project.mkdir()
+        assert (await run("--last", cwd=other_project, expected=1))[0]["event"] == "error"
+        assert await run("-c", "--resume", sid, expected=2) == []
+        overridden = await run("-c", "--provider", "default", "--model", "temporary-model", "--wire", "chat")
+        assert overridden[0]["session_id"] == sid and overridden[0]["resumed"]
+        assert [req["model"] for req in default.requests] == ["temporary-model"]
+        assert default.paths == ["/v1/chat/completions"]
+        assert (await run("--last"))[0]["session_id"] == sid
+        assert work.requests[-1]["model"] == "saved-model"

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `wizolt run -c` (or `--last`) continues the latest session in the current project. `--provider`, `--model` and `--wire` select the provider, model and request protocol for a single invocation. `wizolt list wire [--json]` lists protocol choices.
+
 - Headless JSONL supports redirected files and drains buffered events before exit. Announced session IDs can be resumed after startup failure. Resume checks the working directory and restores saved subagents.
 
 - The default session retention window is now 60 days (`runtime.session_retention_days`, was 7); `0` still keeps sessions indefinitely.

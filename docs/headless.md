@@ -7,9 +7,16 @@ process when it wants to.
 
 ```bash
 wizolt run --json "check why the tests fail"
+wizolt list wire --json
+wizolt run --provider work --model my-model --wire chat "review the change"
 wizolt sessions --json
 wizolt run --resume <session-id> --json "fix it the way you described"
 ```
+
+Use `--provider NAME` to select a configured provider, `--model MODEL` to select its model,
+and `--wire PROTOCOL` to select the request protocol. Run `wizolt list wire` to see the choices.
+These options apply to this invocation, including when resuming. The next run uses the session’s saved
+choices or the defaults in your config.
 
 Without `--json`, `run` prints only the final answer — handy for a quick pipe. Questions then
 dismiss themselves and mutating tools are refused unless you pass `--yolo`, so use `--json`
@@ -71,7 +78,9 @@ the turn and release the session, leaving it resumable.
 ## Resuming and listing
 
 `wizolt run --resume <session-id> --json "…"` continues the saved conversation in a new process,
-from the same working directory. A session another process holds open is reported as busy.
+from the same working directory. To continue the latest session in this project, use
+`wizolt run -c "…"` or `wizolt run --last "…"`. If this project has no previous session,
+the command exits with an error. A session another process holds open is reported as busy.
 `wizolt sessions --json` lists this project's saved sessions (`session_id`, `cwd`, `title`,
 `updated_at`); `--all` lists every project.
 

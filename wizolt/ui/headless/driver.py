@@ -40,11 +40,28 @@ class HeadlessRun:
     a finished turn is acknowledged as not delivered and never starts a new task.
     """
 
-    def __init__(self, prompt: str, *, config_path: str | None = None, yolo: bool = False, resume: str = "", json_mode: bool = True, cwd: str = ""):
+    def __init__(
+        self,
+        prompt: str,
+        *,
+        config_path: str | None = None,
+        yolo: bool = False,
+        resume: str | None = None,
+        last: bool = False,
+        provider: str | None = None,
+        model: str | None = None,
+        wire: str | None = None,
+        json_mode: bool = True,
+        cwd: str = "",
+    ):
         self.prompt = prompt
         self.config_path = config_path
         self.yolo = yolo
         self.resume = resume
+        self.last = last
+        self.provider = provider
+        self.model = model
+        self.wire = wire
         self.json_mode = json_mode
         self.cwd = cwd or os.getcwd()
         self._session: Session | None = None
@@ -118,19 +135,38 @@ class HeadlessRun:
             await self._settle(agent, discovery, stdin_task)
 
     async def _open_session(self) -> Session:
-        if not self.resume:
+        if self.resume or self.last:
+            session = self._resume_session()
+        else:
             session = create_session(path=self.config_path, yolo=self.yolo, cwd=self.cwd)
-            try:
+        try:
+            # A restored session has already applied its durable switches. CLI flags change
+            # only the live config, so checkpoints retain the user's saved provider choices.
+            config = session.config
+            if self.provider is not None:
+                if self.provider not in config.providers:
+                    raise WizoltError(f"Unknown provider: {self.provider}")
+                config.active_provider = self.provider
+            if self.model is not None:
+                config.provider.model = self.model
+            if self.wire is not None:
+                config.provider.api = self.wire
+            if self.provider is not None or self.model is not None or self.wire is not None:
+                config.provider.reasoning = session.policy.normalized_reasoning(config.provider, config.provider.model)
+            if not session.resumed:
                 await session.save_snapshot(allow_empty=True)
-            except BaseException:
-                session.close()
-                raise
             return session
-        uid = self.resume
-        if os.path.basename(uid) != uid:
-            raise WizoltError("resume requires a session id")
+        except BaseException:
+            session.close()
+            raise
+
+    def _resume_session(self) -> Session:
         data = ConfigFile.load(self.config_path)
-        catalog = CatalogRuntime(Config.data_dir_from(data))
+        data_dir = Config.data_dir_from(data)
+        uid = SessionSnapshotStore.resolve_uid("latest", data_dir, self.cwd) if self.last else self.resume
+        if not uid or os.path.basename(uid) != uid:
+            raise WizoltError("resume requires a session id")
+        catalog = CatalogRuntime(data_dir)
         config = Config.from_dict(data, policy=catalog.policy, path=ConfigFile.resolve_path(self.config_path))
         if not os.path.isfile(SessionSnapshotStore.session_path(config.data_dir, self.cwd, uid)):
             raise WizoltError(f"Unknown session for this working directory: {uid}")

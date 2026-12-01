@@ -331,3 +331,13 @@ async def test_resume_exposes_retained_subagent_to_tools(tmp_path, monkeypatch):
     await resumed.event("turn_completed")
     assert any("child result" in str(message["content"]) for message in resumed.model.seen[-1] if message.get("tool_call_id") == "report")
     await resumed.finish()
+
+
+def test_list_wire_prints_supported_protocols(capsys):
+    from wizolt.__main__ import main
+    from wizolt.config import PROVIDER_API_CHOICES
+
+    assert main(["list", "wire"]) == 0
+    assert capsys.readouterr().out.splitlines() == list(PROVIDER_API_CHOICES)
+    assert main(["list", "wire", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"wires": list(PROVIDER_API_CHOICES)}

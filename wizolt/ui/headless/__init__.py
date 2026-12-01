@@ -17,18 +17,39 @@ import sys
 from datetime import UTC, datetime
 
 
+def _nonempty(value: str) -> str:
+    if not value.strip():
+        raise argparse.ArgumentTypeError("expected a non-empty value")
+    return value.strip()
+
+
 def main(argv: list[str] | None = None) -> int:
+    from wizolt.config import PROVIDER_API_CHOICES
+
     arguments = list(sys.argv[1:] if argv is None else argv)
     command, rest = arguments[0], arguments[1:]
     parser = argparse.ArgumentParser(prog=f"wizolt {command}")
-    parser.add_argument("--config", default=None, help="Path to config TOML")
     parser.add_argument("--json", action="store_true", help="Machine-readable JSON on stdout")
+    if command == "list":
+        parser.add_argument("resource", choices=("wire",), help="List available request protocols")
+        args = parser.parse_args(rest)
+        if args.json:
+            print(json.dumps({"wires": PROVIDER_API_CHOICES}))
+        else:
+            print(*PROVIDER_API_CHOICES, sep="\n")
+        return 0
+    parser.add_argument("--config", default=None, help="Path to config TOML")
     if command == "sessions":
         parser.add_argument("--all", action="store_true", help="List sessions across all projects")
         args = parser.parse_args(rest)
         return _sessions(args.config, args.json, args.all)
     parser.add_argument("--yolo", action="store_true", help="Skip confirmations for mutating tools")
-    parser.add_argument("--resume", default="", metavar="SESSION_ID", help="Continue a stored session by id")
+    resume = parser.add_mutually_exclusive_group()
+    resume.add_argument("--resume", type=_nonempty, metavar="SESSION_ID", help="Continue a stored session by id")
+    resume.add_argument("-c", "--last", action="store_true", help="Continue the latest session in the current project")
+    parser.add_argument("--provider", type=_nonempty, help="Use this configured provider for this run")
+    parser.add_argument("--model", type=_nonempty, help="Use this model for this run")
+    parser.add_argument("--wire", choices=PROVIDER_API_CHOICES, help="Use this request protocol for this run")
     parser.add_argument("prompt", nargs="?", default="", help="The task to run")
     args = parser.parse_args(rest)
     if not args.prompt.strip():
@@ -40,7 +61,17 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging()
     from wizolt.ui.headless.driver import HeadlessRun
 
-    run = HeadlessRun(args.prompt, config_path=args.config, yolo=args.yolo, resume=args.resume, json_mode=args.json)
+    run = HeadlessRun(
+        args.prompt,
+        config_path=args.config,
+        yolo=args.yolo,
+        resume=args.resume,
+        last=args.last,
+        provider=args.provider,
+        model=args.model,
+        wire=args.wire,
+        json_mode=args.json,
+    )
 
     async def drive() -> int:
         loop = asyncio.get_running_loop()
