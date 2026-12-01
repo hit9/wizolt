@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -37,8 +38,24 @@ def test_cli_help_surfaces_commands_script_examples_and_docs(capsys):
         assert f"wizolt {command}" in help_text
     assert "wizolt run --json" in help_text
     assert "wizolt run --resume SESSION_ID" in help_text
+    assert "wizolt run --help" in help_text
     assert "JSONL" in help_text
     assert "https://wizolt.readthedocs.io" in help_text
+
+
+def test_run_help_examples_are_single_json_lines(monkeypatch, capsys):
+    monkeypatch.setenv("COLUMNS", "50")
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["run", "--help"])
+    assert exit_info.value.code == 0
+    lines = capsys.readouterr().out.splitlines()
+    commands = [json.loads(line) for line in lines if line.lstrip().startswith("{")]
+    examples = {command["cmd"]: command for command in commands}
+    assert examples["permission"]["decision"] in ("allow", "reject")
+    assert examples["answer"]["answers"]["q0"]
+    assert examples["steer"]["text"] and examples["steer"]["turn_id"]
+    assert examples["cancel"]["turn_id"]
+    assert len({example["id"] for example in examples.values()}) == len(examples)
 
 
 @pytest.mark.parametrize(("created", "prefix"), [(True, "Created"), (False, "Exists")])

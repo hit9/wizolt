@@ -205,10 +205,13 @@ Examples for scripts
   wizolt run -c "Continue the latest task in this project"
   wizolt run --resume SESSION_ID "Continue this saved task"
 
-Put command options after the command name. Use wizolt run --help for all run options.
+Put command options after the command name.
 The --provider, --model and --wire choices apply to one run.
 Run prints the final answer to stdout. With --json it emits one event per line
-(JSONL) and accepts steer, answer, permission and cancel commands on stdin.
+(JSONL). To reply or add instructions, send one JSON object per line on stdin.
+For a permission question, replace QUESTION_ID and choose "allow" or "reject".
+  {"cmd":"permission","id":"i1","question_id":"QUESTION_ID","decision":"allow"}
+See wizolt run --help for Ask choices, mid-turn steering and cancellation.
 Send an input id and wait for its input_accepted or input_rejected receipt.
 The session event gives the session_id for --resume. Read turn_completed for
 the result and stop_reason. Failures emit error or turn_failed. Diagnostics go

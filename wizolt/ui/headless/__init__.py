@@ -17,6 +17,28 @@ import sys
 import uuid
 from datetime import UTC, datetime
 
+RUN_INPUT_HELP = """Reply or add instructions while wizolt run --json is running
+  Paste one complete JSON object into the running terminal and press Enter.
+  Scripts write each object plus a newline to stdin and flush.
+
+  For a question with kind "permission", review the tool arguments. Copy its
+  question_id in place of QUESTION_ID and set decision to "allow" or "reject".
+  {"cmd":"permission","id":"i1","question_id":"QUESTION_ID","decision":"allow"}
+
+  For kind "ask", answer every item using its id (such as q0). Copy the exact
+  choice text, or enter free text for an item with no choices.
+  {"cmd":"answer","id":"i2","question_id":"QUESTION_ID","answers":{"q0":"yes"}}
+
+  To add an instruction mid-turn, copy turn_id from the turn_started event.
+  {"cmd":"steer","id":"i3","turn_id":"TURN_ID","text":"Explain before editing."}
+
+  To cancel that turn, send the following line.
+  {"cmd":"cancel","id":"i4","turn_id":"TURN_ID"}
+
+  Choose a fresh id for each new input. Delivery is confirmed by input_accepted
+  with that id. On input_rejected, read reason. To retry an unconfirmed input
+  in the same process, resend the same object with the same id."""
+
 
 def _nonempty(value: str) -> str:
     if not value.strip():
@@ -29,7 +51,11 @@ def main(argv: list[str] | None = None) -> int:
 
     arguments = list(sys.argv[1:] if argv is None else argv)
     command, rest = arguments[0], arguments[1:]
-    parser = argparse.ArgumentParser(prog=f"wizolt {command}")
+    parser = argparse.ArgumentParser(
+        prog=f"wizolt {command}",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=RUN_INPUT_HELP if command == "run" else None,
+    )
     parser.add_argument("--json", action="store_true", help="Emit one JSON event per line" if command == "run" else "Print one JSON object on stdout")
     if command == "wires":
         args = parser.parse_args(rest)
