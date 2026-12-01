@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.81.1 - 2026-11-30
+
+- Fix the CI lint failure caused by an unused Ruff suppression in session ID generation.
+
 ## 0.81.0 - 2026-11-30
 
 - Resume by project reads the selected snapshot under its lease, including when two projects have the same session ID. Headless Ask events include optional choice previews and the recommended index. Rejections for invalid string input IDs echo the ID and target so callers can match the receipt.
