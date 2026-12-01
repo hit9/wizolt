@@ -9,6 +9,22 @@ document any retained cost. Update `baselines/` and this README's reference befo
 never accept a regression merely by replacing the baseline. If the environment or workload changed,
 remeasure the previous reference revision too so the comparison remains meaningful.
 
+## 0.81.0 release reference
+
+The [merged reference](baselines/linux-arm64-py314-0.81.0.json) measures `65e062f6`
+against the [previous master reference](baselines/linux-arm64-py314-master-dev33.json)
+on Linux ARM64 and CPython 3.14.7, using nine samples per timing metric. All 12 output
+digests matched. Against the [previous master remeasured](results/linux-arm64-py314-before-0.81.0.json)
+at `cffc6468`, median time to first frame was 157.4 ms versus 154.2 ms. The two-width
+replay probe retained 285,452 bytes versus 279,160.
+
+The full runs put ten turns with shell hooks at 35.8 ms versus 31.0 ms and twenty reads
+with hooks at 42.4 ms versus 37.4 ms. In a [paired repeat](results/linux-arm64-py314-0.81.0-paired.json)
+with both revisions run in both orders, those medians were 36.8 ms versus 36.9 ms and
+42.5 ms versus 43.0 ms, respectively. The plugin response-transform increase also did
+not repeat. Appending at the 5,000-write replay limit took 1.234 ms on the merged
+revision and 1.232 ms on the remeasured previous master.
+
 ## dev34 branch review
 
 The [resume comparison](results/linux-arm64-py314-dev34-resume-review.json) starts

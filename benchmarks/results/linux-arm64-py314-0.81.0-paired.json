@@ -1,0 +1,404 @@
+{
+  "workloads": "Timed actions and setup from benchmarks/optimization.py (hook and no-hook turns and reads), replay.py (first, new and revisited widths), plugins.py (buffered response transform); untimed unrelated workloads omitted. Separate local git archives and fresh processes per suite. Nine samples per round.",
+  "environment_report": "../baselines/linux-arm64-py314-0.81.0.json",
+  "revisions": {
+    "previous": "cffc6468aa8c28c9b55b3dbba9e0addd8e0f1f0e",
+    "merged": "65e062f68eb7e57bb460f04470a0b65c9ecf1c9b"
+  },
+  "pooled_median_ms": {
+    "previous": {
+      "optimization.headless_10_turns_no_hooks": 15.69667,
+      "optimization.20_reads_no_hooks": 6.17385,
+      "optimization.headless_10_turns_hooks": 36.87217,
+      "optimization.20_reads_hooks": 42.95554,
+      "replay.first_projection_100_blocks": 110.57079,
+      "replay.new_width_100_blocks": 107.8799,
+      "replay.revisited_width_100_blocks": 0.02367,
+      "plugins.buffered_response_transform_20_times": 8.6069
+    },
+    "merged": {
+      "optimization.headless_10_turns_no_hooks": 15.24238,
+      "optimization.20_reads_no_hooks": 5.96465,
+      "optimization.headless_10_turns_hooks": 36.78869,
+      "optimization.20_reads_hooks": 42.48233,
+      "replay.first_projection_100_blocks": 110.46081,
+      "replay.new_width_100_blocks": 109.20804,
+      "replay.revisited_width_100_blocks": 0.02429,
+      "plugins.buffered_response_transform_20_times": 7.7719
+    }
+  },
+  "runs": [
+    {
+      "revision": "merged",
+      "samples_ms": {
+        "optimization.headless_10_turns_no_hooks": [
+          26.158458,
+          17.475083,
+          16.041958,
+          14.664625,
+          15.139917,
+          15.818,
+          15.143042,
+          14.617208,
+          14.729
+        ],
+        "optimization.20_reads_no_hooks": [
+          6.767334,
+          5.7015,
+          6.118709,
+          6.041625,
+          5.961416,
+          5.792292,
+          5.918334,
+          5.549542,
+          5.967875
+        ],
+        "optimization.headless_10_turns_hooks": [
+          36.243417,
+          36.692958,
+          35.0505,
+          35.089625,
+          37.6245,
+          37.798333,
+          38.396,
+          36.84,
+          37.061458
+        ],
+        "optimization.20_reads_hooks": [
+          42.259334,
+          41.848917,
+          40.960125,
+          43.2845,
+          43.116959,
+          42.6525,
+          42.624208,
+          43.219458,
+          45.1455
+        ],
+        "replay.first_projection_100_blocks": [
+          173.493,
+          110.966625,
+          108.398583,
+          105.584542,
+          106.583667,
+          107.01075,
+          106.093042,
+          108.077667,
+          116.340583
+        ],
+        "replay.new_width_100_blocks": [
+          109.04325,
+          106.395667,
+          107.00825,
+          112.989875,
+          107.985792,
+          106.725292,
+          107.641666,
+          115.738917,
+          112.701083
+        ],
+        "replay.revisited_width_100_blocks": [
+          0.025083,
+          0.023833,
+          0.02025,
+          0.017792,
+          0.0175,
+          0.031209,
+          0.024917,
+          0.027334,
+          0.024916
+        ],
+        "plugins.buffered_response_transform_20_times": [
+          7.517375,
+          8.53675,
+          8.619333,
+          9.135709,
+          6.692792,
+          7.1105,
+          9.738709,
+          9.010208,
+          8.026416
+        ]
+      }
+    },
+    {
+      "revision": "previous",
+      "samples_ms": {
+        "optimization.headless_10_turns_no_hooks": [
+          29.827958,
+          16.214209,
+          18.004542,
+          15.825292,
+          16.682917,
+          14.796875,
+          14.88,
+          15.259,
+          16.418333
+        ],
+        "optimization.20_reads_no_hooks": [
+          6.237625,
+          5.56275,
+          6.967542,
+          6.041708,
+          5.421125,
+          6.452708,
+          7.140917,
+          6.001,
+          6.966959
+        ],
+        "optimization.headless_10_turns_hooks": [
+          37.670916,
+          37.480833,
+          37.099208,
+          37.854792,
+          36.854292,
+          34.737542,
+          35.562917,
+          35.253959,
+          36.462958
+        ],
+        "optimization.20_reads_hooks": [
+          50.251042,
+          42.427167,
+          41.814375,
+          38.699167,
+          41.048125,
+          42.974625,
+          46.944459,
+          43.587083,
+          41.928625
+        ],
+        "replay.first_projection_100_blocks": [
+          188.065291,
+          117.905875,
+          111.162251,
+          106.108917,
+          109.263125,
+          107.648,
+          113.21175,
+          106.339458,
+          107.812834
+        ],
+        "replay.new_width_100_blocks": [
+          115.168292,
+          107.897833,
+          107.699916,
+          107.861958,
+          110.527625,
+          107.617833,
+          107.060417,
+          106.607791,
+          114.5325
+        ],
+        "replay.revisited_width_100_blocks": [
+          0.033042,
+          0.035416,
+          0.039666,
+          0.023625,
+          0.019542,
+          0.018,
+          0.020208,
+          0.019417,
+          0.03125
+        ],
+        "plugins.buffered_response_transform_20_times": [
+          9.053208,
+          8.427083,
+          6.695125,
+          8.423167,
+          9.424208,
+          8.913792,
+          7.160125,
+          7.868,
+          6.717958
+        ]
+      }
+    },
+    {
+      "revision": "previous",
+      "samples_ms": {
+        "optimization.headless_10_turns_no_hooks": [
+          26.39175,
+          15.1915,
+          14.847166,
+          15.472416,
+          14.693042,
+          16.750666,
+          15.969459,
+          15.568041,
+          15.503916
+        ],
+        "optimization.20_reads_no_hooks": [
+          6.110083,
+          6.242625,
+          5.19425,
+          5.791792,
+          5.653542,
+          5.931042,
+          6.395666,
+          6.600542,
+          6.253959
+        ],
+        "optimization.headless_10_turns_hooks": [
+          37.344458,
+          37.054625,
+          36.414167,
+          35.879958,
+          36.584292,
+          36.890042,
+          37.652291,
+          38.612667,
+          36.242458
+        ],
+        "optimization.20_reads_hooks": [
+          41.891083,
+          41.983333,
+          43.117375,
+          43.215166,
+          44.963625,
+          41.054333,
+          43.725625,
+          43.767375,
+          42.936458
+        ],
+        "replay.first_projection_100_blocks": [
+          175.539292,
+          112.02875,
+          114.412458,
+          110.787458,
+          110.354125,
+          107.120584,
+          115.5375,
+          107.671292,
+          109.336584
+        ],
+        "replay.new_width_100_blocks": [
+          112.227541,
+          106.5575,
+          108.737459,
+          107.056625,
+          110.768166,
+          107.618458,
+          107.206708,
+          108.425209,
+          115.43
+        ],
+        "replay.revisited_width_100_blocks": [
+          0.025458,
+          0.03675,
+          0.019666,
+          0.020792,
+          0.02075,
+          0.020459,
+          0.023708,
+          0.025666,
+          0.031625
+        ],
+        "plugins.buffered_response_transform_20_times": [
+          9.375542,
+          8.786709,
+          9.681542,
+          7.162709,
+          9.995959,
+          8.934,
+          8.966625,
+          6.384334,
+          7.326917
+        ]
+      }
+    },
+    {
+      "revision": "merged",
+      "samples_ms": {
+        "optimization.headless_10_turns_no_hooks": [
+          24.692709,
+          14.571083,
+          14.6885,
+          15.341709,
+          15.076791,
+          15.355,
+          14.727208,
+          17.16875,
+          16.825458
+        ],
+        "optimization.20_reads_no_hooks": [
+          7.790125,
+          6.122917,
+          6.355,
+          5.630833,
+          5.73475,
+          5.611417,
+          7.040375,
+          5.958375,
+          6.414084
+        ],
+        "optimization.headless_10_turns_hooks": [
+          36.734084,
+          38.908583,
+          36.117791,
+          37.269583,
+          34.857333,
+          38.621,
+          37.853126,
+          36.617167,
+          36.737375
+        ],
+        "optimization.20_reads_hooks": [
+          44.977666,
+          44.940583,
+          47.446125,
+          41.482666,
+          42.340459,
+          40.888542,
+          40.19325,
+          39.076,
+          39.578125
+        ],
+        "replay.first_projection_100_blocks": [
+          184.046417,
+          113.236208,
+          113.119416,
+          110.001375,
+          113.543251,
+          108.028166,
+          112.624375,
+          110.92025,
+          108.672292
+        ],
+        "replay.new_width_100_blocks": [
+          113.437292,
+          109.372834,
+          107.08775,
+          108.684542,
+          113.414041,
+          109.717292,
+          109.994,
+          112.993583,
+          108.991542
+        ],
+        "replay.revisited_width_100_blocks": [
+          0.021541,
+          0.031833,
+          0.02475,
+          0.021666,
+          0.028083,
+          0.022333,
+          0.030208,
+          0.022958,
+          0.021375
+        ],
+        "plugins.buffered_response_transform_20_times": [
+          9.228666,
+          6.279958,
+          6.1745,
+          6.253542,
+          8.461334,
+          6.515125,
+          6.108667,
+          6.78025,
+          8.1875
+        ]
+      }
+    }
+  ]
+}
