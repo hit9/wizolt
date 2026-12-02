@@ -81,6 +81,7 @@ async def test_initialize_declares_baseline_capabilities(tmp_path, monkeypatch):
         assert result["agentCapabilities"]["loadSession"] is True
         assert result["agentInfo"]["name"] == "wizolt"
         assert result["authMethods"] == []
+        assert result["_meta"]["steering"] == {"supported": True, "idleBehavior": "promptRequired"}
     finally:
         await server.close()
 
@@ -609,6 +610,156 @@ async def test_mid_turn_prompt_steers_the_running_turn(tmp_path, monkeypatch):
         assert await asyncio.wait_for(first, 5) == {"stopReason": "end_turn"}
         assert await asyncio.wait_for(second, 5) == {"stopReason": "end_turn"}
         assert any("also this" in str(m.get("content")) for m in server._sessions[sid].session.messages)
+    finally:
+        await server.close()
+
+
+def pausable_model(started, release):
+    class PausableModel(FakeModel):
+        async def request(self, messages, tools=None, *, reason="normal"):
+            self.calls += 1
+            if self.calls == 1:
+                started.set()
+                await release.wait()
+            return {"role": "assistant", "content": "done"}, [], "done"
+
+    return PausableModel([([], "")])
+
+
+async def test_steering_injects_into_the_running_turn(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    started, release = asyncio.Event(), asyncio.Event()
+    try:
+        model = pausable_model(started, release)
+        server._sessions[sid].agent.model = model
+        prompt = asyncio.ensure_future(server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "go"}]}))
+        await asyncio.wait_for(started.wait(), 2)
+        # The receipt arrives while the first phase is still paused: no waiting for the model.
+        params = {"sessionId": sid, "prompt": [{"type": "text", "text": "only last month"}], "_meta": {"steering": {"idleBehavior": "promptRequired"}}}
+        assert await asyncio.wait_for(server.handle_request("_session/steering", params), 2) == {"outcome": "injected"}
+        queued = server._sessions[sid].session.pending_user_inputs
+        assert [item.text for item in queued] == ["only last month"]
+        assert not queued[0].commands
+        release.set()
+        assert await asyncio.wait_for(prompt, 5) == {"stopReason": "end_turn"}
+        assert model.calls == 2  # one turn: the steered text rode its second round
+        assert any("only last month" in str(m.get("content")) for m in server._sessions[sid].session.messages)
+    finally:
+        release.set()
+        await server.close()
+
+
+async def test_steering_on_an_idle_or_ended_turn_requires_a_prompt(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        model = FakeModel([([], "hello")])
+        server._sessions[sid].agent.model = model
+        params = {"sessionId": sid, "prompt": [{"type": "text", "text": "leftover"}]}
+        expected = {"outcome": "promptRequired", "reason": "noRunningTurn"}
+        assert await server.handle_request("_session/steering", params) == expected
+        assert model.calls == 0
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "hi"}]})
+        assert await server.handle_request("_session/steering", params) == expected
+        assert model.calls == 1  # the ended turn was not restarted
+        assert server._sessions[sid].session.pending_user_inputs == []
+        assert not any("leftover" in str(m.get("content")) for m in server._sessions[sid].session.messages)
+    finally:
+        await server.close()
+
+
+async def test_steering_during_cancellation_requires_a_prompt(tmp_path, monkeypatch):
+    server, sid = await make_server(tmp_path, monkeypatch)
+    started = asyncio.Event()
+
+    class SlowModel(FakeModel):
+        async def request(self, messages, tools=None, *, reason="normal"):
+            started.set()
+            await asyncio.sleep(30)
+
+    try:
+        server._sessions[sid].agent.model = SlowModel([([], "never")])
+        turn = asyncio.ensure_future(server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "hi"}]}))
+        await asyncio.wait_for(started.wait(), 2)
+        server.handle_notification("session/cancel", {"sessionId": sid})
+        params = {"sessionId": sid, "prompt": [{"type": "text", "text": "too late"}]}
+        assert await server.handle_request("_session/steering", params) == {"outcome": "promptRequired", "reason": "noRunningTurn"}
+        assert await asyncio.wait_for(turn, 5) == {"stopReason": "cancelled"}
+        assert server._sessions[sid].session.pending_user_inputs == []
+    finally:
+        await server.close()
+
+
+async def test_steering_does_not_resolve_a_pending_approval(tmp_path, monkeypatch):
+    approval_seen, decide = asyncio.Event(), asyncio.Event()
+
+    class BlockingConnection(FakeConnection):
+        async def request(self, method, params):
+            self.requests.append((method, params))
+            approval_seen.set()
+            await decide.wait()
+            return self.outcome
+
+    conn = BlockingConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    try:
+        call = ToolCall("bash-1", "Bash", ["touch marker"], payload={"command": "touch marker"})
+        server._sessions[sid].agent.model = FakeModel([([call], ""), ([], "done")])
+        prompt = asyncio.ensure_future(server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "run"}]}))
+        await asyncio.wait_for(approval_seen.wait(), 2)
+        params = {"sessionId": sid, "prompt": [{"type": "text", "text": "be careful"}]}
+        assert await server.handle_request("_session/steering", params) == {"outcome": "injected"}
+        await asyncio.sleep(0)
+        assert not prompt.done()  # the approval still waits for its own decision
+        statuses = [u["status"] for u in updates(conn, "tool_call_update") if u["toolCallId"] == "bash-1"]
+        assert "completed" not in statuses
+        decide.set()
+        assert await asyncio.wait_for(prompt, 5) == {"stopReason": "end_turn"}
+        statuses = [u["status"] for u in updates(conn, "tool_call_update") if u["toolCallId"] == "bash-1"]
+        assert statuses[-1] == "completed"
+    finally:
+        decide.set()
+        await server.close()
+
+
+async def test_steering_slash_text_is_plain_input_not_a_command(tmp_path, monkeypatch):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    started, release = asyncio.Event(), asyncio.Event()
+    try:
+        server._sessions[sid].agent.model = pausable_model(started, release)
+        prompt = asyncio.ensure_future(server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "go"}]}))
+        await asyncio.wait_for(started.wait(), 2)
+        params = {"sessionId": sid, "prompt": [{"type": "text", "text": "/status"}]}
+        assert await server.handle_request("_session/steering", params) == {"outcome": "injected"}
+        release.set()
+        assert await asyncio.wait_for(prompt, 5) == {"stopReason": "end_turn"}
+        chunks = "".join(u["content"]["text"] for u in updates(conn, "agent_message_chunk"))
+        assert "provider:" not in chunks  # /status never ran as a command
+        assert any(m.get("role") == "user" and "/status" in str(m.get("content")) for m in server._sessions[sid].session.messages)
+    finally:
+        release.set()
+        await server.close()
+
+
+async def test_steering_rejects_invalid_requests(tmp_path, monkeypatch):
+    server, sid = await make_server(tmp_path, monkeypatch)
+    try:
+        cases = [
+            ({"sessionId": "nope", "prompt": [{"type": "text", "text": "x"}]}, "Unknown session"),
+            ({"sessionId": sid, "prompt": [{"type": "text", "text": "  "}]}, "non-empty"),
+            ({"sessionId": sid, "prompt": []}, "single text"),
+            ({"sessionId": sid, "prompt": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]}, "single text"),
+            ({"sessionId": sid, "prompt": [{"type": "image", "data": "eA=="}]}, "Unsupported steering content block"),
+            ({"sessionId": sid, "prompt": [{"type": "text", "text": "x"}], "_meta": {"steering": {"idleBehavior": "queue"}}}, "idleBehavior"),
+        ]
+        for params, message in cases:
+            with pytest.raises(RpcError) as exc:
+                await server.handle_request("_session/steering", params)
+            assert exc.value.code == -32602
+            assert message in exc.value.message
+        assert server._sessions[sid].session.pending_user_inputs == []
     finally:
         await server.close()
 

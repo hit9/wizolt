@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- ACP adds the `_session/steering` extension: append one text note to the running turn only. The check and enqueue share one event loop step, so a turn that ends concurrently can no longer swallow the note into a fresh turn (the race in concurrent `session/prompt` steering). An idle, ended or cancelling session returns `{"outcome":"promptRequired","reason":"noRunningTurn"}` without consuming the input; unknown sessions, empty text and unsupported blocks are distinguishable errors. The initialize response advertises `_meta.steering = {"supported": true, "idleBehavior": "promptRequired"}`. Existing `session/prompt` behavior is unchanged.
+
 - Remote MCP servers over OAuth reconnect once after this upgrade. wizolt now registers itself as a public client (PKCE, `token_endpoint_auth_method=none`) instead of the RFC 7591 default `client_secret_basic`, whose token requests sent a Basic authorization header together with a `client_id` in the body; strict servers such as Sentry answered `400 invalid_request`, "Client must not use multiple authentication methods". Credentials stored with the secret method are replaced and the server registered again, rather than failing until the token file is deleted by hand.
 
 ## 0.81.2 - 2026-12-01
