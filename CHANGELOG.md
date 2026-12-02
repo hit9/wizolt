@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.83.0 - 2026-12-02
+
 - Added `design/SECURITY_AUDIT.md`: a dependency and source security audit of 0.82.0 (`e5190df8`). All 59 locked packages are clean against OSV and PyPI yanks. The source review records two high-severity Bash read-only allowlist gaps (auto-approved secret reads; `rg --hostname-bin` / `file -C` execution and write bypasses, verified with harmless local probes), a medium MCP annotation-trust confirmation bypass, and four hardening items, with fix options and regression-test suggestions. No code behavior changed.
 
 - Fixed the security findings recorded in `design/SECURITY_AUDIT.md` (S1-S3, L1-L3). Bash read-only auto-approval now requires every path operand to resolve inside the workspace (globs expanded, symlinks followed, execution `workdir` included), rejects unquoted `$` expansion, drops `printenv` from the allowlist, refuses jq's `env`/`$ENV` builtins, and guards `rg --hostname-bin`, `file -C`, `date -s`, `hostname` setters and `git --ext-diff`/`--textconv`; single-quoted `$` (sed's `$p`, grep's `foo$` anchor) and ordinary in-workspace inspection stay prompt-free. MCP tool calls always ask for confirmation: a server's own `readOnlyHint`/`destructiveHint` annotations can no longer remove the prompt (`MCPManager.tool_needs_confirmation` removed). Session snapshot logs, sidecars and the latest pointer are written owner-only (0600, existing files tightened) under a 0700 project shard. Regression tests cover the classifier samples, symlink/workdir boundaries, MCP hint trust and file modes; user docs (safety, MCP, getting-started) updated.
