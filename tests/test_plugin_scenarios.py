@@ -111,7 +111,9 @@ def test_handled_unavailable_service_is_not_a_fixture_failure(scenario, tmp_path
 
 def test_missing_expected_update_fails_even_when_the_plugin_handles_the_error(scenario, tmp_path, capsys):
     steps = [{"expect": {"title": "Loading", "kind": "document"}, "updates": [{"title": "Ready", "kind": "document"}], "reply": {"action": "submit"}}]
-    code, report = run_scenario(scenario, tmp_path, capsys, steps, "guarded", "--timeout", "0.3")
+    # The deadline bounds every worker call, not just the missing update: 0.3s raced worker
+    # startup on loaded CI runners. The expected update never arrives, so 2s keeps the semantics.
+    code, report = run_scenario(scenario, tmp_path, capsys, steps, "guarded", "--timeout", "2")
     assert report["results"] == ["handled"]
     assert code == 1 and report["stage"] == "interactions"
     assert "1 expected updates did not arrive" in report["error"]
