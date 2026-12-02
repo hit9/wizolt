@@ -306,6 +306,10 @@ class QueuedInput:
     # Only frontend submissions may be interpreted as commands. Model-authored tasks are
     # literal turn input, even when they say "exit" or start with a slash. Preserve on resume.
     commands: bool = False
+    # A note addressed to the running turn only (ACP `_session/steering`): the frontend drops it
+    # when that turn ends or fails, and a restored session never replays it into a later turn.
+    # Persisted so the drop still happens after a crash mid-turn.
+    steering: bool = False
     # The submitted form this entry came from, while it is still live in memory: the queue's
     # rows, the echo, and recall read it, so a folded paste stays a chip and an attached image
     # stays a label everywhere the text is still the user's own. Never serialized -- a snapshot
@@ -320,7 +324,7 @@ class QueuedInput:
     origin: str = "user"
 
     def to_json(self) -> str | Json:
-        if not self.images and not self.next_turn and not self.commands and self.admission is None and self.origin == "user":
+        if not self.images and not self.next_turn and not self.commands and not self.steering and self.admission is None and self.origin == "user":
             return self.text
         data: Json = {"text": self.text, "draft": self.draft}
         if self.images:
@@ -329,6 +333,8 @@ class QueuedInput:
             data["next_turn"] = True
         if self.commands:
             data["commands"] = True
+        if self.steering:
+            data["steering"] = True
         if self.admission is not None:
             data["admission"] = self.admission
         if self.origin != "user":
@@ -347,13 +353,14 @@ class QueuedInput:
         draft = str(value.get("draft") or text)
         next_turn = value.get("next_turn") is True  # absent in snapshots written before the flag
         commands = value.get("commands") is True
+        steering = value.get("steering") is True
         admission = value.get("admission") if isinstance(value.get("admission"), dict) else None
         origin = "child" if value.get("origin") == "child" else "user"
         if not text.strip():
             return None
         if draft.count("\ufffc") != len(images):
-            return cls(text, next_turn=next_turn, commands=commands, admission=admission, origin=origin)
-        return cls(text, images, draft, next_turn=next_turn, commands=commands, admission=admission, origin=origin)
+            return cls(text, next_turn=next_turn, commands=commands, steering=steering, admission=admission, origin=origin)
+        return cls(text, images, draft, next_turn=next_turn, commands=commands, steering=steering, admission=admission, origin=origin)
 
     def user_input(self) -> UserInput:
         value = self.source if self.source is not None else UserInput(self.draft or self.text, self.images)

@@ -753,6 +753,9 @@ async def test_steering_rejects_invalid_requests(tmp_path, monkeypatch):
             ({"sessionId": sid, "prompt": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]}, "single text"),
             ({"sessionId": sid, "prompt": [{"type": "image", "data": "eA=="}]}, "Unsupported steering content block"),
             ({"sessionId": sid, "prompt": [{"type": "text", "text": "x"}], "_meta": {"steering": {"idleBehavior": "queue"}}}, "idleBehavior"),
+            ({"sessionId": sid, "prompt": [{"type": "text", "text": "x"}], "_meta": "oops"}, "_meta must be an object"),
+            ({"sessionId": sid, "prompt": [{"type": "text", "text": "x"}], "_meta": {"steering": True}}, "_meta.steering must be an object"),
+            ({"sessionId": sid, "prompt": [{"type": "text", "text": "x"}], "_meta": {"steering": ["x"]}}, "_meta.steering must be an object"),
         ]
         for params, message in cases:
             with pytest.raises(RpcError) as exc:
@@ -760,6 +763,97 @@ async def test_steering_rejects_invalid_requests(tmp_path, monkeypatch):
             assert exc.value.code == -32602
             assert message in exc.value.message
         assert server._sessions[sid].session.pending_user_inputs == []
+    finally:
+        await server.close()
+
+
+@pytest.mark.parametrize("marker", ["\ufffc", "\ufffb"])
+async def test_steering_rejects_stray_attachment_markers(tmp_path, monkeypatch, marker):
+    conn = FakeConnection()
+    server, sid = await make_server(tmp_path, monkeypatch, conn)
+    started, release = asyncio.Event(), asyncio.Event()
+    try:
+        server._sessions[sid].agent.model = pausable_model(started, release)
+        prompt = asyncio.ensure_future(server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "go"}]}))
+        await asyncio.wait_for(started.wait(), 2)
+        params = {"sessionId": sid, "prompt": [{"type": "text", "text": f"look {marker} here"}]}
+        with pytest.raises(RpcError) as exc:
+            await server.handle_request("_session/steering", params)
+        assert exc.value.code == -32602
+        assert server._sessions[sid].session.pending_user_inputs == []
+        release.set()
+        assert await asyncio.wait_for(prompt, 5) == {"stopReason": "end_turn"}  # the turn stays healthy
+    finally:
+        release.set()
+        await server.close()
+
+
+async def test_steering_note_is_dropped_when_the_turn_is_cancelled(tmp_path, monkeypatch):
+    server, sid = await make_server(tmp_path, monkeypatch)
+    started = asyncio.Event()
+
+    class SlowModel(FakeModel):
+        async def request(self, messages, tools=None, *, reason="normal"):
+            self.calls += 1
+            started.set()
+            await asyncio.sleep(30)
+
+    try:
+        server._sessions[sid].agent.model = SlowModel([([], "never")])
+        turn = asyncio.ensure_future(server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "go"}]}))
+        await asyncio.wait_for(started.wait(), 2)
+        params = {"sessionId": sid, "prompt": [{"type": "text", "text": "stale note"}]}
+        assert await server.handle_request("_session/steering", params) == {"outcome": "injected"}
+        server.handle_notification("session/cancel", {"sessionId": sid})
+        assert await asyncio.wait_for(turn, 5) == {"stopReason": "cancelled"}
+        assert server._sessions[sid].session.pending_user_inputs == []
+        model = FakeModel([([], "ok")])
+        server._sessions[sid].agent.model = model
+        assert await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "unrelated"}]}) == {"stopReason": "end_turn"}
+        assert model.calls == 1  # the note never rode the next prompt as a live follow-up
+        assert not any("stale note" in str(m.get("content")) for m in server._sessions[sid].session.messages)
+    finally:
+        await server.close()
+
+
+async def test_steering_note_is_dropped_when_the_turn_fails(tmp_path, monkeypatch):
+    server, sid = await make_server(tmp_path, monkeypatch)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class FailingModel(FakeModel):
+        async def request(self, messages, tools=None, *, reason="normal"):
+            started.set()
+            await release.wait()
+            raise RuntimeError("boom")
+
+    try:
+        server._sessions[sid].agent.model = FailingModel([([], "never")])
+        turn = asyncio.ensure_future(server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "go"}]}))
+        await asyncio.wait_for(started.wait(), 2)
+        params = {"sessionId": sid, "prompt": [{"type": "text", "text": "stale note"}]}
+        assert await server.handle_request("_session/steering", params) == {"outcome": "injected"}
+        release.set()
+        with pytest.raises(RpcError) as exc:
+            await asyncio.wait_for(turn, 5)
+        assert exc.value.code == -32603
+        assert server._sessions[sid].session.pending_user_inputs == []
+    finally:
+        release.set()
+        await server.close()
+
+
+async def test_resume_drops_persisted_steering_notes_but_keeps_queued_prompts(tmp_path, monkeypatch):
+    server, sid = await make_server(tmp_path, monkeypatch)
+    try:
+        session = server._sessions[sid].session
+        session.enqueue_user_input("stale note", steering=True)
+        session.enqueue_user_input("held prompt")
+        await session.save_snapshot()
+        await server.handle_request("session/close", {"sessionId": sid})
+        await server.handle_request("session/resume", {"sessionId": sid, "cwd": str(tmp_path)})
+        restored = server._sessions[sid].session.pending_user_inputs
+        assert [item.text for item in restored] == ["held prompt"]
+        assert not restored[0].steering
     finally:
         await server.close()
 

@@ -210,15 +210,24 @@ class AcpServer:
         text = block.get("text")
         if not isinstance(text, str) or not text.strip():
             raise RpcError(INVALID_PARAMS, "steering text must be a non-empty string")
+        try:
+            UserInput(text)  # stray image/paste markers would abort the turn's pending drain later
+        except ValueError as error:
+            raise RpcError(INVALID_PARAMS, str(error)) from error
         meta = params.get("_meta") or {}
-        behavior = (meta.get("steering") or {}).get("idleBehavior", "promptRequired")
+        if not isinstance(meta, dict):
+            raise RpcError(INVALID_PARAMS, "_meta must be an object")
+        steering_meta = meta.get("steering") or {}
+        if not isinstance(steering_meta, dict):
+            raise RpcError(INVALID_PARAMS, "_meta.steering must be an object")
+        behavior = steering_meta.get("idleBehavior", "promptRequired")
         if behavior != "promptRequired":
             raise RpcError(INVALID_PARAMS, f"Unsupported steering idleBehavior: {behavior}")
         # Check-and-enqueue shares one event loop step (no await in between), so a turn cannot
         # end mid-check and swallow the input into a fresh turn. Mirrors the headless _steer.
         if entry.turn is None or entry.turn.done() or entry.turn.cancelling():
             return {"outcome": "promptRequired", "reason": "noRunningTurn"}
-        entry.session.enqueue_user_input(text)
+        entry.session.enqueue_user_input(text, steering=True)
         return {"outcome": "injected"}
 
     async def _session_new(self, params: dict) -> dict:
@@ -248,6 +257,9 @@ class AcpServer:
             if self._subagents and session.subagents is not None:
                 AcpSubagents(self._connection, session.subagents, self._bridge)
             if session.resumed:
+                # A persisted steering note belonged to a turn that no longer exists; it must not
+                # ride the restored session's first prompt.
+                session.pending_user_inputs = [item for item in session.pending_user_inputs if not item.steering]
                 if session.subagents is not None:
                     await session.subagents.restore()
             elif session.skills is not None:
@@ -317,6 +329,10 @@ class AcpServer:
             return {"stopReason": "cancelled"}
         except Exception as error:
             raise RpcError(-32603, str(error)) from error
+        finally:
+            # Steering notes belong to this turn alone: a cancelled or failed turn must not leave
+            # them queued for the next prompt. session/prompt follow-ups keep their queue.
+            entry.session.pending_user_inputs = [item for item in entry.session.pending_user_inputs if not item.steering]
 
     async def _prompt_input(self, session: Session, blocks: list) -> UserInput:
         parts: list[str] = []
