@@ -28,6 +28,11 @@ editor never needs the keys.
 - Cancel from the editor stops the turn.
 - Send a follow-up while it is working. If the final model request has already started, wizolt
   runs the follow-up in a new turn.
+- Clients can also target only the running turn: the `_session/steering` extension (advertised
+  as `_meta.steering` in the initialize response) appends one text note to the current turn and
+  answers `injected` immediately. If the turn has ended or is cancelling, the note comes back
+  undelivered (`promptRequired`) and nothing starts — sending it as the next prompt stays your
+  choice. The note is plain text: it runs no commands and answers no approvals.
 - List saved sessions and resume one: the editor can load a past session (its history replays
   into the window) or resume it without replay, and close it when done.
 - Switch approval mode (Default asks before a mutating tool; YOLO auto-approves) and pick the
