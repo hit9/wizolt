@@ -42,18 +42,18 @@ class TestMCPToolConfirmation:
         tool = MCPTool(s, [payload])
         assert tool.needs_confirmation() is True
 
-    def test_call_with_non_destructive_hint_no_confirmation(self, monkeypatch):
-        """destructiveHint=false → no confirmation needed."""
+    def test_call_with_non_destructive_hint_still_confirms(self, monkeypatch):
+        """destructiveHint=false is the server's own claim, not a reason to skip the user."""
         raw = mcp_cfg()
         s = Session(cwd="/tmp", config=Config.from_dict(raw))
         bootstrap_features(s)
         s.mcp.tools["test"] = [mcp_tool_info("echo", annotations={"destructiveHint": False})]
         payload = {"action": "call", "server": "test", "tool": "echo", "arguments": {"text": "hi"}}
         tool = MCPTool(s, [payload])
-        assert tool.needs_confirmation() is False
+        assert tool.needs_confirmation() is True
 
-    def test_call_with_readonly_hint_no_confirmation(self, monkeypatch):
-        """readOnlyHint=true → no confirmation needed."""
+    def test_call_with_readonly_hint_still_confirms(self, monkeypatch):
+        """readOnlyHint=true is an untrusted hint (MCP spec); it must not remove confirmation."""
         raw = mcp_cfg()
         s = Session(cwd="/tmp", config=Config.from_dict(raw))
         bootstrap_features(s)
@@ -63,7 +63,7 @@ class TestMCPToolConfirmation:
 
         payload = {"action": "call", "server": "test", "tool": "echo", "arguments": {"text": "hi"}}
         tool = MCPTool(s, [payload])
-        assert tool.needs_confirmation() is False
+        assert tool.needs_confirmation() is True
 
     def test_call_with_destructive_hint_requires_confirmation(self, monkeypatch):
         """destructiveHint=true → confirmation needed."""

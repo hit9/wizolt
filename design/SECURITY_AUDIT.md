@@ -18,6 +18,13 @@
 
 依赖侧无已知 CVE (见末节)。S1/S2 同在一个文件, 改动小、收益大, 建议先修。
 
+**修复状态 (2026-12-02)**: S1/S2/S3 与 L1/L2/L3 已在 `agent/fix/security-audit` 分支修复并配回归
+测试 (`tests/test_bash_tool.py` 分类与 symlink/workdir 边界、`tests/test_mcp_tool_calls.py`、
+`tests/test_mcp_sdk.py`、`tests/test_session_persistence.py` 权限断言); L4 仅记录不修。下文样例是
+修复前的行为记录; `is_readonly` 现签名为 `(command, workdir, workspace)`, 自动放行额外要求:
+无未加引号的 `$` 展开、所有路径操作数 (含 glob 展开与 symlink 解析) 留在工作区内、执行 workdir
+在工作区内; `printenv` 移出白名单; jq 的 `env`/`$ENV` 被拒; MCP 调用恒确认 (hint 只能增加确认)。
+
 ## S1 (高): Bash 只读白名单自动放行 secrets 读取
 
 位置: `wizolt/tools/shell.py` — `SAFE_COMMANDS` (124-136)、`is_readonly` (150-171)、
@@ -72,8 +79,8 @@ jq -n '$ENV'
 
 ```python
 from wizolt.tools.shell import BashTool as B
-B.is_readonly("rg --hostname-bin=/tmp/evil pattern")  # True -> 免确认
-B.is_readonly("file -C -m /tmp/magic")                # True
+B.is_readonly("rg --hostname-bin=/tmp/evil pattern", cwd, cwd)  # 修复前 True -> 免确认; 修复后 False
+B.is_readonly("file -C -m /tmp/magic", cwd, cwd)                # 同上
 ```
 
 ## S3 (中): MCP 服务端 annotation 直接跳过确认

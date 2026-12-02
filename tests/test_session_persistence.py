@@ -2,6 +2,7 @@ import asyncio
 import builtins
 import json
 import os
+import stat
 import threading
 
 import pytest
@@ -90,6 +91,25 @@ async def test_latest_pointer_failure_does_not_repeat_committed_messages(tmp_pat
         assert merged["messages"] == merged["transcript_messages"] == [first, second]
     finally:
         s.close()
+
+
+async def test_snapshot_files_are_owner_only(tmp_path):
+    """Transcripts can hold sensitive tool output: the log, sidecar and latest pointer are 0600
+    and the project shard 0700, like the ownership locks (design/SECURITY_AUDIT.md L3)."""
+    s = session_with_data_dir(tmp_path)
+    s.messages.append({"role": "user", "content": "hello"})
+    await s.save_snapshot()
+    path = log_path(s)
+    directory = project_dir(s)
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    assert stat.S_IMODE(os.stat(directory).st_mode) == 0o700
+    assert stat.S_IMODE(os.stat(os.path.join(directory, "latest")).st_mode) == 0o600
+    meta = SessionSnapshotStore.meta_path(s.config.data_dir, s.cwd, s.uid)
+    assert stat.S_IMODE(os.stat(meta).st_mode) == 0o600
+    # A later save tightens a log an older version left group/world-readable.
+    os.chmod(path, 0o644)
+    await s.save_snapshot(allow_empty=True)
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
 
 
 async def test_first_save_writes_init_line(tmp_path):

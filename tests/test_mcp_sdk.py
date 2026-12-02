@@ -31,6 +31,7 @@ from wizolt.base import ToolError
 from wizolt.config import Config
 from wizolt.mcp import MCPManager
 from wizolt.session import Session
+from wizolt.tools import MCPTool
 
 URL = "http://127.0.0.1:8000/mcp"
 
@@ -147,13 +148,17 @@ async def test_discovery_reads_the_sdks_tool_and_resource_models(inproc):
     }
 
 
-async def test_annotations_decide_confirmation_by_their_wire_names(inproc):
-    """The SDK names the hints read_only_hint/destructive_hint; the policy reads readOnlyHint."""
+async def test_annotations_parse_by_wire_names_but_never_remove_confirmation(inproc):
+    """The SDK names the hints read_only_hint/destructive_hint; they parse by their wire names,
+    but whatever they claim, every remote call asks the user (design/SECURITY_AUDIT.md S3)."""
     await inproc.mcp.connect_server("fixture")
 
-    assert inproc.mcp.tool_needs_confirmation("fixture", "echo") is False  # read-only
-    assert inproc.mcp.tool_needs_confirmation("fixture", "add") is False  # not destructive
-    assert inproc.mcp.tool_needs_confirmation("fixture", "wipe") is True  # unannotated
+    annotations = {tool.name: tool.annotations for tool in inproc.mcp.tools["fixture"]}
+    assert annotations["echo"].get("readOnlyHint") is True
+    assert annotations["add"].get("destructiveHint") is False
+    for name in ("echo", "add", "wipe"):  # read-only, non-destructive, unannotated
+        tool = MCPTool(inproc, [{"action": "call", "server": "fixture", "tool": name, "arguments": {}}])
+        assert tool.needs_confirmation() is True
 
 
 async def test_calls_return_text_structured_and_image_results(inproc):
