@@ -443,15 +443,6 @@ class MCPManager:
             return data if isinstance(data, dict) else {}
         return {}
 
-    def tool_needs_confirmation(self, server: str, tool_name: str) -> bool:
-        info = self.tool_info(server, tool_name)
-        if info is None:
-            return True
-        annotations = info.annotations
-        if annotations.get("readOnlyHint") is True:
-            return False
-        return annotations.get("destructiveHint") is not False
-
     def tool_info(self, server: str, tool_name: str) -> MCPToolInfo | None:
         return next((tool for tool in self.tools.get(server, []) if tool.name == tool_name), None)
 

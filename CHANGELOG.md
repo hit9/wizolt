@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added `design/SECURITY_AUDIT.md`: a dependency and source security audit of 0.82.0 (`e5190df8`). All 59 locked packages are clean against OSV and PyPI yanks. The source review records two high-severity Bash read-only allowlist gaps (auto-approved secret reads; `rg --hostname-bin` / `file -C` execution and write bypasses, verified with harmless local probes), a medium MCP annotation-trust confirmation bypass, and four hardening items, with fix options and regression-test suggestions. No code behavior changed.
+
+- Fixed the security findings recorded in `design/SECURITY_AUDIT.md` (S1-S3, L1-L3). Bash read-only auto-approval now requires every path operand to resolve inside the workspace (globs expanded, symlinks followed, execution `workdir` included), rejects unquoted `$` expansion, drops `printenv` from the allowlist, refuses jq's `env`/`$ENV` builtins, and guards `rg --hostname-bin`, `file -C`, `date -s`, `hostname` setters and `git --ext-diff`/`--textconv`; single-quoted `$` (sed's `$p`, grep's `foo$` anchor) and ordinary in-workspace inspection stay prompt-free. MCP tool calls always ask for confirmation: a server's own `readOnlyHint`/`destructiveHint` annotations can no longer remove the prompt (`MCPManager.tool_needs_confirmation` removed). Session snapshot logs, sidecars and the latest pointer are written owner-only (0600, existing files tightened) under a 0700 project shard. Regression tests cover the classifier samples, symlink/workdir boundaries, MCP hint trust and file modes; user docs (safety, MCP, getting-started) updated.
+
+- The guarded plugin-scenario test gives worker startup 2s instead of 0.3s: the deadline bounds every worker call, and 0.3s raced startup on loaded CI runners (the expected update never arrives, so the assertion is unchanged).
+
 ## 0.82.0 - 2026-12-02
 
 - Update the master performance reference after merging the ACP steering and MCP OAuth work, remeasuring the 0.81.0 reference revision (`65e062f6`) on the same Linux ARM64 / CPython 3.14.7 environment with nine samples per timing metric: all 12 output digests matched. Three >10% median increases in the full run did not repeat in an isolated four-round paired repeat (ten headless turns without hooks 13.60 vs 14.19 ms, skills turn rescan 0.513 vs 0.571 ms, twenty reads without hooks 5.85 vs 5.78 ms); retained memory in the two-width replay probe grew by 3,951 bytes. [Measurements](https://github.com/hit9/wizolt/blob/master/benchmarks/README.md#0820-release-reference)

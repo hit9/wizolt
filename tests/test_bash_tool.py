@@ -662,7 +662,7 @@ def test_bash_readonly_auto_approval_classification(tmp_path):
     assert readonly("git diff HEAD~1")
     assert readonly("cat a | grep foo | wc -l")  # pipeline of safe commands
     assert readonly("ls && cat README.md")  # sequence of safe commands
-    assert readonly("cd /Users/x/proj && git log --oneline -10")  # cd prefix is a benign builtin
+    assert readonly("cd sub && git log --oneline -10")  # cd inside the workspace stays prompt-free
     assert readonly("cd a; ls")
     assert readonly("ls -la && find . -maxdepth 2 -type f | grep -v .git | sort | head -80")
     assert readonly("cat f | sort -u | uniq -c")  # sort/uniq are read-only in pipelines
@@ -711,6 +711,64 @@ def test_bash_readonly_auto_approval_classification(tmp_path):
     assert not readonly("sed 's/x/touch pwned/e' f")  # so does the `e` flag
     assert not readonly("sed -ne 's/x/y/w out' f")  # `w` writes a file
     assert not readonly("sed -f script.sed f")  # a script we cannot see
+    # Secrets: the inherited environment and out-of-workspace files are not the model's to read
+    # without a prompt (design/SECURITY_AUDIT.md S1). Read's boundary applies to Bash reads too.
+    assert not readonly("printenv")
+    assert not readonly("echo $ANTHROPIC_API_KEY")
+    assert not readonly('echo "$SECRET"')
+    assert not readonly("cat ~/.wizolt/secrets.toml")
+    assert not readonly("sed -n '1,10p' ~/.wizolt/secrets.toml")
+    assert not readonly("tail -n 50 ~/.aws/credentials")
+    assert not readonly("grep -r password ~/.wizolt")
+    assert not readonly("jq -n env")
+    assert not readonly("jq -n '$ENV'")
+    assert not readonly("jq '.x' /etc/passwd")
+    assert not readonly("jq --rawfile x /etc/passwd '.x'")
+    assert not readonly("cat /etc/passwd")
+    assert not readonly("ls ..")
+    assert not readonly("cat ../secret")
+    assert not readonly("cd /Users/x/proj && git log --oneline -10")  # cd outside the workspace
+    assert not readonly("grep -f /etc/pats f")
+    assert not readonly("sort --files0-from=/etc/list")
+    assert not readonly("find /usr -name x")
+    assert not readonly("cat -- /etc/passwd")
+    # Single-quoted `$` is literal: sed's last-line address and grep's end anchor stay prompt-free.
+    assert readonly("sed --quiet '$p' f")
+    assert readonly("grep 'foo$' f")
+    # Program-running and writer flags of otherwise read-only commands (SECURITY_AUDIT S2/L1/L2).
+    assert not readonly("rg --hostname-bin=/tmp/evil pattern")
+    assert not readonly("rg --hostname-bin /tmp/evil pattern")
+    assert not readonly("file -C -m /tmp/magic")
+    assert not readonly("file -Cm /tmp/magic")
+    assert not readonly("date -s '2026-01-01'")
+    assert not readonly("date --set=now")
+    assert not readonly("hostname evil.example")
+    assert not readonly("hostname -F /tmp/x")
+    assert not readonly("git log --ext-diff")
+    assert not readonly("git diff --textconv")
+
+
+def test_bash_readonly_boundary_follows_symlinks_and_workdir(tmp_path):
+    s = session(tmp_path)
+    (tmp_path / "inside.txt").write_text("ok")
+    outside = tmp_path.parent / f"outside-{tmp_path.name}.txt"
+    outside.write_text("secret")
+    (tmp_path / "link").symlink_to(outside)
+    try:
+        # A bare name or a glob that resolves outside the workspace asks, like Read does.
+        assert BashTool(s, ["cat link"]).needs_confirmation()
+        assert BashTool(s, ["cat *"]).needs_confirmation()
+        assert not BashTool(s, ["cat *.txt"]).needs_confirmation()
+        assert not BashTool(s, ["cat inside.txt"]).needs_confirmation()
+        # The execution workdir must stay inside the workspace for auto-approval, and operands
+        # resolve against it: an inside-workdir relative read is fine, an outside workdir asks.
+        sub = tmp_path / "sub"
+        sub.mkdir()
+        (sub / "f.txt").write_text("ok")
+        assert not BashTool(s, ["cat f.txt", str(sub)]).needs_confirmation()
+        assert BashTool(s, ["ls", str(tmp_path.parent)]).needs_confirmation()
+    finally:
+        outside.unlink()
 
 
 async def test_bash_slow_command_promotes_to_job(tmp_path, monkeypatch):

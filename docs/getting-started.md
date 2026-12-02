@@ -88,7 +88,7 @@ From your request to a reviewed change.
 ```
 
 1. **You ask.** Plain language; no special syntax. `Enter` sends.
-2. **It works.** Read-only steps — reading, searching, listing — happen without asking. The
+2. **It works.** Read-only steps in the workspace — reading, searching, listing — happen without asking. The
    divider counts the elapsed time, and the status bar below shows the model and context fill.
 3. **It asks before changing anything.** An edit arrives as a diff with an action row: `Enter`
    approves, `Tab` moves to `Refuse`, and typing anything writes a reason the agent will read.

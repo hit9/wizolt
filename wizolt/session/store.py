@@ -17,7 +17,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, ClassVar
+from typing import IO, TYPE_CHECKING, Any, BinaryIO, ClassVar, Literal, TextIO, overload
 
 from wizolt.base import HISTORY_INDEX_ASSET, SESSION_EVENT_KEY, TOOL_OUTPUT_ASSET_SUFFIX, Json, WizoltError
 from wizolt.image import IMAGE_REFS_KEY, ImageRef
@@ -34,6 +34,24 @@ CONTEXT_LAYOUT_VERSION = 2
 # copy+replace window in ImageInputs._store is milliseconds, so GC may collect it (and clear
 # the way for the assets directory's removal) without racing a real save.
 IMAGE_STAGING_MAX_AGE = 60.0
+
+
+@overload
+def _private_open(path: str, mode: Literal["w"]) -> TextIO: ...
+@overload
+def _private_open(path: str, mode: Literal["a+b"]) -> BinaryIO: ...
+def _private_open(path: str, mode: str) -> IO[Any]:
+    """Open a session file owner-only (0600), tightening an existing file's mode too: transcripts
+    can hold sensitive tool output, so on a shared host they are private like the ownership locks
+    (design/SECURITY_AUDIT.md L3)."""
+    flags = os.O_CREAT | (os.O_RDWR if "+" in mode else os.O_WRONLY)
+    if "w" in mode:
+        flags |= os.O_TRUNC
+    elif "a" in mode:
+        flags |= os.O_APPEND
+    fd = os.open(path, flags, 0o600)
+    os.fchmod(fd, 0o600)
+    return os.fdopen(fd, mode, encoding=None if mode.endswith("b") else "utf-8")
 
 
 def local_timestamp(value: float | None = None) -> str:
@@ -114,11 +132,14 @@ class SnapshotWritePlan:
             raise SessionOwnershipError("snapshot write plan carries no session ownership")
         self.lease.assert_owned(self.ownership_root)
         self.lease.assert_owned(self.log_path)
-        os.makedirs(os.path.dirname(self.log_path), exist_ok=True)
+        directory = os.path.dirname(self.log_path)
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        with contextlib.suppress(OSError):
+            os.chmod(directory, 0o700)
         if self.header_line:
-            with open(self.log_path, "w", encoding="utf-8") as file:
+            with _private_open(self.log_path, "w") as file:
                 file.write(self.header_line)
-        with open(self.log_path, "a+b") as file:
+        with _private_open(self.log_path, "a+b") as file:
             # A failed append does not advance markers. Remove its uncommitted tail before
             # retrying, or the new JSON record would be glued to a partial previous record.
             end = file.tell()
@@ -138,11 +159,11 @@ class SnapshotWritePlan:
         if self.latest_dir:
             # The log is committed. A discovery-cache failure must not make its append look
             # uncommitted: retrying the same delta would duplicate conversation messages.
-            with contextlib.suppress(OSError), open(os.path.join(self.latest_dir, "latest"), "w", encoding="utf-8") as file:
+            with contextlib.suppress(OSError), _private_open(os.path.join(self.latest_dir, "latest"), "w") as file:
                 file.write(self.uid)
         if self.meta_line:
             with contextlib.suppress(OSError):
-                with open(self.meta_path, "w", encoding="utf-8") as file:
+                with _private_open(self.meta_path, "w") as file:
                     file.write(self.meta_line)
                 meta_written = True
         self._collect_assets()

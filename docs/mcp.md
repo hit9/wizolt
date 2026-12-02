@@ -76,9 +76,9 @@ Connecting a server on demand with an @-mention.
 You can connect several servers at once. If they need browser sign-in, finish each sign-in
 before the next one opens.
 
-Once a server is connected, wizolt can use its tools like any other. Tools the server marks
-read-only run without a prompt; anything that may change state asks for
-{ref}`confirmation <built-in-guardrails>` first.
+Once a server is connected, wizolt can use its tools like any other. Every tool call asks for
+{ref}`confirmation <built-in-guardrails>` first; a server's own read-only claim does not skip
+the prompt.
 
 ## Scripting tool calls
 

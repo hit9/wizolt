@@ -42,12 +42,11 @@ class MCPTool(Tool):
         return action
 
     def needs_confirmation(self) -> bool:
-        payload = self.payload()
-        if self.resolved_action(payload) != "call":
-            return False
-        if self.session.mcp is None:
-            return False
-        return self.session.mcp.tool_needs_confirmation(str(payload.get("server") or ""), str(payload.get("tool") or ""))
+        # Every remote call asks. The server's own readOnlyHint/destructiveHint annotations are
+        # untrusted hints (MCP spec), so they must not remove the user's confirmation; a remembered
+        # approval is the user's own pin, not the server's claim (design/SECURITY_AUDIT.md S3).
+        # Without a manager the call fails at execution; there is nothing to approve.
+        return self.resolved_action(self.payload()) == "call" and self.session.mcp is not None
 
     def short_args(self) -> list[str]:
         payload = self.payload()
