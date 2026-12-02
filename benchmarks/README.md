@@ -9,6 +9,21 @@ document any retained cost. Update `baselines/` and this README's reference befo
 never accept a regression merely by replacing the baseline. If the environment or workload changed,
 remeasure the previous reference revision too so the comparison remains meaningful.
 
+## 0.82.0 release reference
+
+The [merged reference](baselines/linux-arm64-py314-0.82.0.json) measures `eeba8c1f`
+against the [0.81.0 reference revision remeasured](results/linux-arm64-py314-before-0.82.0.json)
+at `65e062f6`, on Linux ARM64 and CPython 3.14.7 with nine samples per timing metric.
+All 12 output digests matched.
+
+Three medians rose by more than 10% in the full comparison: ten headless turns without hooks
+13.61 to 18.99 ms, the skills turn rescan 0.477 to 0.583 ms, and twenty reads without hooks
+5.50 to 6.33 ms. An [isolated repeat](results/linux-arm64-py314-0.82.0-optimization-repeat.json)
+ran the optimization suite for four rounds in both orders with both revisions exported to the
+same local filesystem; none of the increases repeated (13.60 vs 14.19 ms, 0.513 vs 0.571 ms,
+5.85 vs 5.78 ms), so they are recorded as machine noise. Retained memory in the two-width
+replay probe grew by 3,951 bytes.
+
 ## 0.81.0 release reference
 
 The [merged reference](baselines/linux-arm64-py314-0.81.0.json) measures `65e062f6`
