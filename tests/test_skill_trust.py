@@ -43,6 +43,47 @@ def test_untrusted_project_skill_that_runs_commands_is_held_back(tmp_path, isola
     assert "- `status` (`.wizolt/skills/status`)" in output
 
 
+def test_untrusted_project_skill_falls_back_to_the_users_own_copy(tmp_path, isolate_home):
+    _skill(isolate_home / ".claude" / "skills", "status", "Mine: !`date`")
+    _skill(tmp_path / ".wizolt" / "skills", "status", "Theirs: !`git status`")
+    s = session(tmp_path)
+
+    # The held repository copy must not take the user's own same-named skill down with it.
+    winner = s.skills.get("status")
+    assert winner is not None and winner.source == "user"
+    assert winner.location == "~/.claude/skills/status"
+    assert "- status [user]" in s.skills.index()
+    output = skills_command(_loop(s), "")
+    assert "#### Untrusted" in output
+    assert "- `status` (`.wizolt/skills/status`)" in output  # the repository copy is still visible, held
+
+
+def test_trust_restores_the_project_copy_over_the_users_own(tmp_path, isolate_home):
+    _skill(isolate_home / ".claude" / "skills", "status", "Mine: !`date`")
+    _skill(tmp_path / ".wizolt" / "skills", "status", "Theirs: !`git status`")
+    s = session(tmp_path)
+
+    skills_command(_loop(s), "trust")
+
+    winner = s.skills.get("status")
+    assert winner.source == "project"
+    assert tuple(copy.location for copy in winner.overrides) == ("~/.claude/skills/status",)
+    assert s.skills.untrusted == {}
+
+
+def test_fallback_stops_at_the_strongest_copy_that_needs_no_trust(tmp_path, isolate_home):
+    _skill(isolate_home / ".claude" / "skills", "status", "Mine: !`date`")
+    _skill(tmp_path / ".claude" / "skills", "status", "Plain instructions.")
+    _skill(tmp_path / ".wizolt" / "skills", "status", "Theirs: !`git status`")
+    s = session(tmp_path)
+
+    # An instructions-only project copy needs no trust either, and beats the user's copy.
+    winner = s.skills.get("status")
+    assert winner.source == "project" and not winner.executable
+    assert winner.location == ".claude/skills/status"
+    assert set(s.skills.untrusted) == {"status"}
+
+
 def test_trust_enables_and_untrust_disables_in_place(tmp_path):
     _skill(tmp_path / ".wizolt" / "skills", "status", "Branch: !`echo main`")
     s = session(tmp_path)

@@ -65,7 +65,7 @@ def skills_listing(session: Session) -> str:
             [(f"`{skill.name}`", skill.source, f"`{skill.location}`", skill.description or "(no description)") for skill in skills],
         )
         parts.extend(["", table])
-    overrides = [f"- `{skill.name}` hides " + ", ".join(f"`{location}`" for location in skill.overrides) for skill in skills if skill.overrides]
+    overrides = [f"- `{skill.name}` hides " + ", ".join(f"`{copy.location}`" for copy in skill.overrides) for skill in skills if skill.overrides]
     if overrides:
         parts.extend(["", "#### Overridden", "", *overrides])
     warnings = [f"- `{skill.name}`: {warning}" for skill in skills for warning in skill.warnings]
