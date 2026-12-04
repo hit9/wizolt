@@ -603,7 +603,7 @@ async def test_discovery_failure_keeps_configured_models_selectable(tmp_path, mo
         await server.close()
 
 
-async def test_slow_discovery_landing_after_provider_switch_is_dropped(tmp_path, monkeypatch):
+async def test_slow_discovery_never_surfaces_under_the_new_provider(tmp_path, monkeypatch):
     entered = asyncio.Event()
     release = asyncio.Event()
     calls = []
@@ -636,10 +636,10 @@ async def test_slow_discovery_landing_after_provider_switch_is_dropped(tmp_path,
         # The late receipt reflects the current provider, never alpha's late listing.
         assert "alpha-stale" not in _model_values(stale)
         assert all("alpha-stale" not in [o["value"] for o in u["configOptions"][0]["options"]] for u in updates(conn, "config_option_update"))
-        # Dropped, not cached: switching to alpha again discovers anew.
+        # The late listing is cached under alpha's own identity: switching back serves it.
         again = await server.handle_request("session/set_config_option", {"sessionId": sid, "configId": "provider", "value": "alpha"})
         assert "alpha-stale" in _model_values(again)
-        assert calls == ["k2", "k1", "k1"]
+        assert calls == ["k2", "k1"]
     finally:
         release.set()
         if slow is not None:
@@ -736,6 +736,83 @@ async def test_models_command_refreshes_the_picker(tmp_path, monkeypatch):
         receipt = await server.handle_request("session/set_config_option", {"sessionId": sid, "configId": "model", "value": "qwen4-max"})
         assert receipt["configOptions"][0]["currentValue"] == "qwen4-max"
         assert calls == ["k1", "k1"]  # the model set served the /models listing from the cache
+    finally:
+        await server.close()
+
+
+async def test_shared_listing_survives_the_originator_switching_away(tmp_path, monkeypatch):
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def fake(policy, uid, provider):
+        calls.append(provider.key)
+        if provider.key == "k2":
+            return ("beta-model",)
+        if calls.count("k1") == 1:
+            return ()  # the first alpha listing fails, so nothing is cached
+        entered.set()
+        await release.wait()
+        return ("alpha-model",)
+
+    monkeypatch.setattr("wizolt.ui.acp.server.discover_models", fake)
+    entries = {
+        "alpha": {"url": "https://gw.test/v1", "key": "k1", "model": "alpha-current"},
+        "beta": {"url": "https://gw.test/v1", "key": "k2", "model": "beta-current"},
+    }
+    server, sid, _ = await _provider_server(tmp_path, monkeypatch, _providers_data(tmp_path, entries, "alpha"))
+    await server.handle_request("session/set_config_option", {"sessionId": sid, "configId": "provider", "value": "beta"})
+    slow = asyncio.create_task(server.handle_request("session/set_config_option", {"sessionId": sid, "configId": "provider", "value": "alpha"}))
+    second = None
+    try:
+        await entered.wait()
+        # A second session joins the in-flight alpha listing while the first switches away.
+        second = asyncio.create_task(server.handle_request("session/new", {"cwd": str(tmp_path)}))
+        await asyncio.sleep(0)
+        await server.handle_request("session/set_config_option", {"sessionId": sid, "configId": "provider", "value": "beta"})
+        release.set()
+        _, opened = await asyncio.gather(slow, second)
+        assert "alpha-model" in _model_values(opened)
+        assert calls == ["k1", "k2", "k1"]
+    finally:
+        release.set()
+        await asyncio.gather(*[t for t in (slow, second) if t is not None], return_exceptions=True)
+        await server.close()
+
+
+async def test_models_refresh_failure_keeps_the_last_good_listing(tmp_path, monkeypatch):
+    calls = []
+
+    async def fake(policy, uid, provider):
+        calls.append(provider.key)
+        return ("qwen4-max",) if len(calls) == 1 else ()
+
+    monkeypatch.setattr("wizolt.ui.acp.server.discover_models", fake)
+    entry = {"url": "https://gw.test/v1", "key": "k1", "model": "qwen3.8-max"}
+    server, sid, result = await _provider_server(tmp_path, monkeypatch, _providers_data(tmp_path, {"default": entry}, "default"))
+    try:
+        assert "qwen4-max" in _model_values(result)
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/models"}]})
+        receipt = await server.handle_request("session/set_config_option", {"sessionId": sid, "configId": "model", "value": "qwen4-max"})
+        assert "qwen4-max" in _model_values(receipt)
+    finally:
+        await server.close()
+
+
+async def test_api_switch_refreshes_the_listing(tmp_path, monkeypatch):
+    calls = []
+
+    async def fake(policy, uid, provider):
+        calls.append(provider.api)
+        return ("qwen4-max",)
+
+    monkeypatch.setattr("wizolt.ui.acp.server.discover_models", fake)
+    entry = {"url": "https://gw.test/v1", "key": "k1", "model": "qwen3.8-max"}
+    server, sid, _ = await _provider_server(tmp_path, monkeypatch, _providers_data(tmp_path, {"default": entry}, "default"))
+    try:
+        receipt = await server.handle_request("session/set_config_option", {"sessionId": sid, "configId": "api", "value": "chat"})
+        assert "qwen4-max" in _model_values(receipt)
+        assert calls == ["auto", "chat"]  # the wire is part of the identity: a switch refetches
     finally:
         await server.close()
 

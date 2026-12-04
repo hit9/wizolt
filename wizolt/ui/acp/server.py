@@ -17,7 +17,7 @@ import hashlib
 import os
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -463,28 +463,32 @@ class AcpServer:
         identity = "\x00".join([provider.url, provider.key, provider.api, *(f"{name}: {value}" for name, value in sorted(provider.headers.items()))])
         return hashlib.sha256(identity.encode()).hexdigest()
 
-    async def _refresh_models(self, session: Session) -> None:
+    async def _refresh_models(self, session: Session, *, force: bool = False) -> tuple[str, ...]:
         """Cache the provider's discovered models for the option list. Best-effort: a failure
         leaves the configured models in place and uncached, so a later provider switch retries.
         Concurrent callers share one in-flight listing per provider identity."""
         provider = session.config.provider
         key = self._models_key(provider)
-        if key in self._discovered_models:
-            return
+        if not force and key in self._discovered_models:
+            return self._discovered_models[key]
         lookup = self._model_lookups.get(key)
         if lookup is None:
-            lookup = asyncio.create_task(self._lookup_models(session, provider, key))
+            # A snapshot: the entry stays mutable while the listing is in flight, and the
+            # cache key must keep describing the identity the request actually used.
+            lookup = asyncio.create_task(self._lookup_models(session, replace(provider), key))
             self._model_lookups[key] = lookup
             lookup.add_done_callback(lambda _task: self._model_lookups.pop(key, None))
         # A cancelled waiter (session close) must not cancel the shared listing.
-        await asyncio.shield(lookup)
+        return await asyncio.shield(lookup)
 
-    async def _lookup_models(self, session: Session, provider: ProviderConfig, key: str) -> None:
+    async def _lookup_models(self, session: Session, provider: ProviderConfig, key: str) -> tuple[str, ...]:
         discovered = await discover_models(session.policy, session.uid, provider)
-        # A slow listing that lands after the user switched providers is dropped, not shown
-        # or cached under the provider they switched to.
-        if discovered and self._models_key(session.config.provider) == key:
+        # Store under the identity the listing was fetched for, even if the originating
+        # session already switched away: other waiters may still need it, and the option
+        # list reads by the current identity, so it can never surface under another provider.
+        if discovered:
             self._discovered_models[key] = discovered
+        return discovered
 
     @staticmethod
     def _select(option_id: str, name: str, current: str, values: list[str] | tuple[str, ...], category: str | None = None) -> dict:
@@ -688,10 +692,9 @@ class AcpServer:
             elif name == "catalog":
                 result = catalog_status(session) if args in ("", "status") else "Catalog sync stays in the terminal"
             elif name == "models":
-                # A deliberate refresh: refetch, cache and show the same list the picker offers.
-                self._discovered_models.pop(self._models_key(session.config.provider), None)
-                await self._refresh_models(session)
-                discovered = self._discovered_models.get(self._models_key(session.config.provider), ())
+                # A deliberate refresh: refetch and show the same list the picker offers. A
+                # failed refresh keeps the last good listing in the picker.
+                discovered = await self._refresh_models(session, force=True)
                 result = "Discovered models:\n" + "\n".join(discovered) if discovered else "No remote models discovered (check the provider url/key)"
                 if discovered:
                     self._announce_config(session)
