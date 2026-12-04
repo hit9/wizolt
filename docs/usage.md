@@ -113,7 +113,7 @@ without mixing their output into the selected conversation.
 
 Context and cache figures update after each request. A spinner beside `mcp` means connections
 are still opening; `mcp 0` without a spinner means none are connected.
-Use `/status` for more detail.
+Use `/status` for more detail; its open panel keeps updating while the agent works.
 
 The working divider above the prompt names the current phase — `thinking`, `responding`, or
 `web search` while a [provider-side tool](tools.md#provider-side-tools) runs inside the request —

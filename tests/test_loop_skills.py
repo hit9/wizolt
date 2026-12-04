@@ -19,7 +19,7 @@ from wizolt.skill.listing import SkillListing
 from wizolt.tools import SkillTool, Tool
 from wizolt.ui.cli import CommandLoop
 from wizolt.ui.cli.commands import skills_command
-from wizolt.ui.cli.status import TABS, StatusReport, StatusTabs, StatusView
+from wizolt.ui.cli.status import TABS, StatusReport, StatusSnapshot, StatusTabs, StatusView
 from wizolt.ui.render import StatusBar, Theme, WidthDependent
 from wizolt.ui.themes import contrast
 from wizolt.ui.tui import TUI_MODAL_PENDING
@@ -503,6 +503,49 @@ def test_status_view_fits_its_pane_and_keeps_the_keys_edge(tmp_path, monkeypatch
     rows = "".join(fragment[1] for fragment in view.fragments()).splitlines()
     assert len(rows) <= height and "Esc close" in rows[-1]
     assert "Overview" in rows[1]
+
+
+def test_status_view_refreshes_live_data_while_open(tmp_path, monkeypatch):
+    loop = status_loop(tmp_path)
+    view = StatusView(loop, StatusReport.of(loop).snapshot)
+    monkeypatch.setattr(view, "size", lambda: (100, 60))
+
+    def screen():
+        return "".join(fragment[1] for fragment in view.fragments())
+
+    assert value(screen(), "usage") == "1 request · 5.0K in · 100 out · 0% cached"
+    loop.session.usage.add({"prompt_tokens": 6_000, "completion_tokens": 200}, budget=100_000)
+    loop.session.state.goal = "ship live status"
+    assert value(screen(), "usage") == "2 requests · 11.0K in · 300 out · 0% cached"
+    view.handle_key("d", "d")
+    assert "ship live status" in screen()
+
+
+def test_status_view_recollects_only_when_data_changed(tmp_path, monkeypatch):
+    loop = status_loop(tmp_path)
+    view = StatusView(loop, StatusReport.of(loop).snapshot)
+    collects = []
+    real = StatusSnapshot.collect
+    monkeypatch.setattr(StatusSnapshot, "collect", classmethod(lambda cls, l: collects.append(1) or real(l)))
+
+    view.fragments()
+    view.fragments()
+    assert collects == []  # an unchanged fingerprint costs the comparison, not a collect
+    loop.session.usage.add({"prompt_tokens": 1, "completion_tokens": 1}, budget=100_000)
+    view.fragments()
+    assert collects == [1]
+
+
+def test_status_view_refresh_keeps_the_tab_and_scroll(tmp_path, monkeypatch):
+    loop = status_loop(tmp_path)
+    view = StatusView(loop, StatusReport.of(loop).snapshot)
+    monkeypatch.setattr(view, "size", lambda: (100, 9))
+    view.handle_key("3", "3")
+    view.handle_key("j", "j")
+    scroll = view.state.scroll
+    loop.session.usage.add({"prompt_tokens": 6_000, "completion_tokens": 200}, budget=100_000)
+    view.fragments()
+    assert view.state.tab == 2 and view.state.scroll == scroll
 
 
 async def test_status_command_shows_the_view_interactively_and_prints_otherwise(tmp_path):

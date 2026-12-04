@@ -532,13 +532,40 @@ class StatusReport(WidthDependent):
 
 
 class StatusView:
-    """The interactive report fits the active tab and scrolls it within the available height."""
+    """The interactive report fits the active tab and scrolls it within the available height.
+
+    The report stays live while it is open: each repaint compares a cheap fingerprint of the
+    session data behind it, and a changed one recollects the snapshot. Collecting is not free
+    (it rebuilds the context estimate), so an unchanged fingerprint costs only the comparison.
+    The printed summary and `/status full` stay frozen records; only the open view refreshes."""
 
     def __init__(self, loop: CommandLoop, snapshot: StatusSnapshot) -> None:
         self.loop = loop
         self.tabs = StatusTabs(snapshot)
         self.state = TabbedViewState(TABS)
         self.details = False
+        self._fingerprint = self._data_fingerprint()
+
+    def _data_fingerprint(self) -> tuple[object, ...]:
+        """The live data the report shows, as fields cheap enough to read on every repaint:
+        request counts and the last prompt (usage and context), the context epoch, the agent's
+        turn status, group counts, background job statuses, and the agent's Note."""
+        session = self.loop.session
+        counts = session.subagents.counts if session.subagents is not None else None
+        return (
+            session.name,
+            session.usage.calls,
+            session.usage.last_prompt_tokens,
+            session.compaction_usage.calls,
+            session.context_epoch,
+            session.state.last_turn_status,
+            (counts.total, counts.running, counts.waiting) if counts is not None else None,
+            tuple(job.status for job in session.jobs.values()),
+            session.state.goal,
+            tuple(session.state.plan),
+            tuple(session.state.known),
+            session.state.check,
+        )
 
     def size(self) -> tuple[int, int]:
         """Columns and rows for this frame, from the live app when there is one."""
@@ -552,6 +579,10 @@ class StatusView:
         return width, height
 
     def fragments(self) -> StyleAndTextTuples:
+        fingerprint = self._data_fingerprint()
+        if fingerprint != self._fingerprint:
+            self._fingerprint = fingerprint
+            self.tabs = StatusTabs(StatusSnapshot.collect(self.loop))
         width, height = self.size()
         outer = frame_width(width - 2)
         inside = inner_width(outer)

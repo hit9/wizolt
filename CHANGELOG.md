@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The open `/status` panel now keeps its figures current: each repaint compares a cheap fingerprint of the session data (request counts, last prompt, context epoch, turn status, group counts, job statuses, the agent's Note) and recollects the snapshot only when it changed, preserving the active tab and scroll position. The printed summary and `/status full` stay frozen records. Inspired by codex's live `/status` modal (openai/codex #64772).
+
 - An untrusted project skill no longer hides a same-named user skill. While a repository's command-running copy is held back pending `/skills trust`, the strongest same-named copy that needs no trust (a user skill, or an instructions-only project copy) takes its place instead of the name disappearing; `/skills` still lists the held copy under Untrusted, and trusting the repository restores the project copy's precedence. `Skill.overrides` now keeps the hidden skill copies themselves rather than their locations, so the library can fall back along the chain. `/skills trust`, `untrust` and `reload` report a copy switch (`Switched:`) when a name stays but its visible copy changes.
 
 ## 0.83.0 - 2026-12-02
