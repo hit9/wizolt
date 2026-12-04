@@ -72,14 +72,17 @@ class SkillLibrary:
         def held(skill: Skill) -> bool:
             return skill.source == "project" and skill.executable and not trusted
 
-        self.untrusted = {name: skill for name, skill in skills.items() if held(skill)}
+        untrusted = {name: skill for name, skill in skills.items() if held(skill)}
         # A held repository copy must not take the user's own same-named skill down with it:
         # fall back through the copies it overrode to the strongest one that needs no trust.
-        self.skills = {}
+        visible: dict[str, Skill] = {}
         for name, skill in skills.items():
             winner = skill if not held(skill) else next((copy for copy in reversed(skill.overrides) if not held(copy)), None)
             if winner is not None:
-                self.skills[name] = winner
+                visible[name] = winner
+        # Publish fully built dicts only: reload runs on a worker thread, readers must never
+        # see a half-filled table.
+        self.untrusted, self.skills = untrusted, visible
 
     def all(self) -> list[Skill]:
         return sorted(self.skills.values(), key=lambda skill: skill.name)

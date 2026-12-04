@@ -223,11 +223,17 @@ def skills_reload(library: SkillLibrary) -> str:
 
 
 def skills_change(library: SkillLibrary) -> str:
-    """Reload, and say which skills came and went. The model hears of new ones at its next turn."""
-    before = set(library.skills)
+    """Reload, and say which skills came, went, or changed copies. The model hears of new ones
+    at its next turn."""
+    before = {name: skill.location for name, skill in library.skills.items()}
     library.reload()
-    added, removed = sorted(set(library.skills) - before), sorted(before - set(library.skills))
+    after = {name: skill.location for name, skill in library.skills.items()}
+    added, removed = sorted(after.keys() - before.keys()), sorted(before.keys() - after.keys())
     parts = [f" {label}: " + ", ".join(f"`{name}`" for name in names) + "." for label, names in (("Enabled", added), ("Disabled", removed)) if names]
+    # A name can stay while its visible copy changes (trust toggling the fallback): say so.
+    switched = sorted(name for name in before.keys() & after.keys() if before[name] != after[name])
+    if switched:
+        parts.append(" Switched: " + ", ".join(f"`{name}` -> `{after[name]}`" for name in switched) + ".")
     return "".join(parts)
 
 

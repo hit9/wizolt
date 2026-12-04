@@ -76,8 +76,9 @@ instructions loads right away, like the repository's AGENTS.md. A project skill 
 its own** — it runs [commands when it loads](#commands-in-a-skill), carries
 [hooks](#hooks-and-pre-approved-tools), or pre-approves tools — stays off until you run
 `/skills trust` in that repository. Until then `/skills` lists it under **Untrusted**, and
-neither you nor the agent can start it; if you have a user skill with the same name, that one
-is used in its place.
+neither you nor the agent can start it; a same-named skill that needs no trust — one of yours,
+or an instructions-only project one — is used in its place. Trusting the repository puts the
+project copy back in charge of the name.
 
 `/skills untrust` takes the decision back. Trust is stored for you, in
 `<data_dir>/trusted-projects.json`, never in the repository. Your own user-level skills need
