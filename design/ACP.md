@@ -103,9 +103,16 @@ structured frontend uses them the same way.
   `ui/reports.py` (terminal-free); `markdown_table` sank to `ui/tables.py`. The terminal commands
   delegate to the same cores. Only the local terminal includes configured header values. Mutating actions (skill
   trust/reload, catalog sync) stay terminal-only.
-- **Remote discovery is on demand.** `/models` calls `model/discovery.py` (terminal-free, shared with
-  the terminal picker). The model config option lists configured models only, so session start makes
-  no network call; discovery is a deliberate command, best-effort and empty on any failure.
+- **Remote discovery feeds the model picker.** `session/new`, `session/load`/`resume` and provider
+  switches call `model/discovery.py` (terminal-free, shared with the terminal picker) before
+  replying and merge its listing with the configured models: a client must be able to pick a
+  discovered model from the receipt itself, before its first prompt — a later `config_option_update`
+  would race the client's immediate `set_config_option`. The listing is cached per provider identity
+  (endpoint, key, wire, entry headers; hashed) for the connection's lifetime, concurrent callers
+  share one in-flight listing, and a listing that lands after another provider switch is dropped.
+  Discovery stays best-effort: bounded by `discover_models`' own timeout, empty on any failure, and
+  only opening a session or changing provider/api retries it. `/models` forces a fresh listing and
+  announces the updated picker.
 - **Subagents reuse the group's seams.** When the client advertises `subagents`, `AcpSubagents`
   wires the existing `on_created`/`on_changed`/`on_archived`/`driver` callbacks: announce each child via `subagent_update` on its parent, route the
   child's events through its own `AcpBridge`, and drive child turns with `Agent.run`. The subagent core

@@ -545,6 +545,9 @@ async def test_resume_retries_discovery_and_lists_found_models(tmp_path, monkeyp
         await server.handle_request("session/close", {"sessionId": sid})
         resumed = await server.handle_request("session/resume", {"sessionId": sid, "cwd": str(tmp_path)})
         assert "qwen4-max" in _model_values(resumed)
+        await server.handle_request("session/close", {"sessionId": sid})
+        loaded = await server.handle_request("session/load", {"sessionId": sid, "cwd": str(tmp_path)})
+        assert "qwen4-max" in _model_values(loaded)
     finally:
         await server.close()
 
@@ -567,7 +570,7 @@ async def test_provider_switch_receipt_lists_new_models_and_caches_per_key(tmp_p
     try:
         assert "alpha-model" in _model_values(result)
         receipt = await server.handle_request("session/set_config_option", {"sessionId": sid, "configId": "provider", "value": "beta"})
-        assert _model_values(receipt) == ["beta-current", "beta-model"]
+        assert _model_values(receipt) == ["beta-model", "beta-current"]
         # The client can set the model immediately from that receipt, before any prompt.
         receipt = await server.handle_request("session/set_config_option", {"sessionId": sid, "configId": "model", "value": "beta-model"})
         assert receipt["configOptions"][0]["currentValue"] == "beta-model"
@@ -580,7 +583,10 @@ async def test_provider_switch_receipt_lists_new_models_and_caches_per_key(tmp_p
 
 
 async def test_discovery_failure_keeps_configured_models_selectable(tmp_path, monkeypatch):
+    calls = []
+
     async def fake(policy, uid, provider):
+        calls.append(provider.key)
         return ()
 
     monkeypatch.setattr("wizolt.ui.acp.server.discover_models", fake)
@@ -590,6 +596,9 @@ async def test_discovery_failure_keeps_configured_models_selectable(tmp_path, mo
         assert _model_values(result) == ["manual-model", "qwen3.8-max"]
         receipt = await server.handle_request("session/set_config_option", {"sessionId": sid, "configId": "model", "value": "manual-model"})
         assert receipt["configOptions"][0]["currentValue"] == "manual-model"
+        # A model change does not refetch: a failing endpoint costs one listing per provider
+        # switch, not one per interaction.
+        assert calls == ["k1"]
     finally:
         await server.close()
 
@@ -621,7 +630,7 @@ async def test_slow_discovery_landing_after_provider_switch_is_dropped(tmp_path,
         slow = asyncio.create_task(server.handle_request("session/set_config_option", {"sessionId": sid, "configId": "provider", "value": "alpha"}))
         await entered.wait()
         back = await server.handle_request("session/set_config_option", {"sessionId": sid, "configId": "provider", "value": "beta"})
-        assert _model_values(back) == ["beta-current", "beta-model"]
+        assert _model_values(back) == ["beta-model", "beta-current"]
         release.set()
         stale = await slow
         # The late receipt reflects the current provider, never alpha's late listing.
@@ -635,6 +644,99 @@ async def test_slow_discovery_landing_after_provider_switch_is_dropped(tmp_path,
         release.set()
         if slow is not None:
             await asyncio.gather(slow, return_exceptions=True)
+        await server.close()
+
+
+async def test_close_during_model_discovery_releases_the_lease(tmp_path, monkeypatch):
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def fake(policy, uid, provider):
+        if provider.key == "k2":
+            entered.set()
+            await release.wait()
+            return ("beta-model",)
+        return ("alpha-model",)
+
+    monkeypatch.setattr("wizolt.ui.acp.server.discover_models", fake)
+    entries = {
+        "alpha": {"url": "https://gw.test/v1", "key": "k1", "model": "alpha-current"},
+        "beta": {"url": "https://gw.test/v1", "key": "k2", "model": "beta-current"},
+    }
+    server, sid, _ = await _provider_server(tmp_path, monkeypatch, _providers_data(tmp_path, entries, "alpha"))
+    server._sessions[sid].agent.model = FakeModel([([], "ok")])
+    await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "hi"}]})
+    slow = asyncio.create_task(server.handle_request("session/set_config_option", {"sessionId": sid, "configId": "provider", "value": "beta"}))
+    await entered.wait()
+    try:
+        # Close must not wait for the listing, and the pending switch must not outlive it.
+        await server.handle_request("session/close", {"sessionId": sid})
+        with pytest.raises(RpcError) as exc:
+            await slow
+        assert exc.value.code == -32602
+        # The lease was released: the same session can be reopened right away.
+        resumed = await server.handle_request("session/resume", {"sessionId": sid, "cwd": str(tmp_path)})
+        assert "configOptions" in resumed
+    finally:
+        release.set()
+        await asyncio.gather(slow, return_exceptions=True)
+        await server.close()
+
+
+async def test_concurrent_provider_switches_share_one_listing(tmp_path, monkeypatch):
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def fake(policy, uid, provider):
+        calls.append(provider.key)
+        if provider.key == "k2":
+            entered.set()
+            await release.wait()
+            return ("beta-model",)
+        return ("alpha-model",)
+
+    monkeypatch.setattr("wizolt.ui.acp.server.discover_models", fake)
+    entries = {
+        "alpha": {"url": "https://gw.test/v1", "key": "k1", "model": "alpha-current"},
+        "beta": {"url": "https://gw.test/v1", "key": "k2", "model": "beta-current"},
+    }
+    server, sid, _ = await _provider_server(tmp_path, monkeypatch, _providers_data(tmp_path, entries, "alpha"))
+    first = asyncio.create_task(server.handle_request("session/set_config_option", {"sessionId": sid, "configId": "provider", "value": "beta"}))
+    await entered.wait()
+    second = asyncio.create_task(server.handle_request("session/set_config_option", {"sessionId": sid, "configId": "provider", "value": "beta"}))
+    try:
+        await asyncio.sleep(0)
+        release.set()
+        receipts = await asyncio.gather(first, second)
+        assert calls == ["k1", "k2"]  # the second switch joined the in-flight listing
+        assert all(_model_values(r) == ["beta-model", "beta-current"] for r in receipts)
+    finally:
+        release.set()
+        await asyncio.gather(first, second, return_exceptions=True)
+        await server.close()
+
+
+async def test_models_command_refreshes_the_picker(tmp_path, monkeypatch):
+    calls = []
+
+    async def fake(policy, uid, provider):
+        calls.append(provider.key)
+        return ("qwen4-max",) if len(calls) > 1 else ()
+
+    monkeypatch.setattr("wizolt.ui.acp.server.discover_models", fake)
+    entry = {"url": "https://gw.test/v1", "key": "k1", "model": "qwen3.8-max"}
+    conn = FakeConnection()
+    server, sid, result = await _provider_server(tmp_path, monkeypatch, _providers_data(tmp_path, {"default": entry}, "default"), conn)
+    try:
+        assert _model_values(result) == ["qwen3.8-max"]
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/models"}]})
+        announced = updates(conn, "config_option_update")[-1]["configOptions"][0]
+        assert "qwen4-max" in [o["value"] for o in announced["options"]]
+        receipt = await server.handle_request("session/set_config_option", {"sessionId": sid, "configId": "model", "value": "qwen4-max"})
+        assert receipt["configOptions"][0]["currentValue"] == "qwen4-max"
+        assert calls == ["k1", "k1"]  # the model set served the /models listing from the cache
+    finally:
         await server.close()
 
 
