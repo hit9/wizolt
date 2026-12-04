@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- An untrusted project skill no longer hides a same-named user skill. While a repository's command-running copy is held back pending `/skills trust`, the strongest same-named copy that needs no trust (a user skill, or an instructions-only project copy) takes its place instead of the name disappearing; `/skills` still lists the held copy under Untrusted, and trusting the repository restores the project copy's precedence. `Skill.overrides` now keeps the hidden skill copies themselves rather than their locations, so the library can fall back along the chain. `/skills trust`, `untrust` and `reload` report a copy switch (`Switched:`) when a name stays but its visible copy changes.
+
 ## 0.83.0 - 2026-12-02
 
 - Added `design/SECURITY_AUDIT.md`: a dependency and source security audit of 0.82.0 (`e5190df8`). All 59 locked packages are clean against OSV and PyPI yanks. The source review records two high-severity Bash read-only allowlist gaps (auto-approved secret reads; `rg --hostname-bin` / `file -C` execution and write bypasses, verified with harmless local probes), a medium MCP annotation-trust confirmation bypass, and four hardening items, with fix options and regression-test suggestions. No code behavior changed.

@@ -35,7 +35,7 @@ class Skill:
     # Spec deviations worth fixing but not worth refusing the skill over.
     warnings: tuple[str, ...] = ()
     location: str = ""  # the folder as /skills shows it, e.g. ".claude/skills/deploy"
-    overrides: tuple[str, ...] = ()  # locations of same-named skills this one hides, lowest first
+    overrides: tuple[Skill, ...] = ()  # same-named copies this one hides, weakest first, each placed (location set)
     argument_hint: str = ""  # `argument-hint`, e.g. "<env>": the shape of the skill's arguments
     # `disable-model-invocation: true` clears this: the skill stays out of the index, and the model
     # may load it only after the user names it in a message (`$name` or `@skill:name`).

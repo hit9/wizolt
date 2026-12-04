@@ -100,7 +100,9 @@ class SkillDiscovery:
                     problems.append(f"{root.label}/{entry}/SKILL.md: {error}")
                     continue
                 previous = skills.get(skill.name)
-                overrides = (*previous.overrides, previous.location) if previous is not None else ()
+                # Keep the hidden copies themselves, not just their locations: when trust later
+                # holds the winner back, the library falls back to the strongest copy left (reload).
+                overrides = (*previous.overrides, previous) if previous is not None else ()
                 skills[skill.name] = replace(skill, location=f"{root.label}/{entry}", overrides=overrides)
         return skills, tuple(problems)
 

@@ -43,6 +43,84 @@ def test_untrusted_project_skill_that_runs_commands_is_held_back(tmp_path, isola
     assert "- `status` (`.wizolt/skills/status`)" in output
 
 
+def test_untrusted_project_skill_falls_back_to_the_users_own_copy(tmp_path, isolate_home):
+    _skill(isolate_home / ".claude" / "skills", "status", "Mine: !`date`")
+    _skill(tmp_path / ".wizolt" / "skills", "status", "Theirs: !`git status`")
+    s = session(tmp_path)
+
+    # The held repository copy must not take the user's own same-named skill down with it.
+    winner = s.skills.get("status")
+    assert winner is not None and winner.source == "user"
+    assert winner.location == "~/.claude/skills/status"
+    assert "- status [user]" in s.skills.index()
+    output = skills_command(_loop(s), "")
+    assert "#### Untrusted" in output
+    assert "- `status` (`.wizolt/skills/status`)" in output  # the repository copy is still visible, held
+
+
+def test_trust_toggles_between_the_project_copy_and_the_users_own(tmp_path, isolate_home):
+    _skill(isolate_home / ".claude" / "skills", "status", "Mine: !`date`")
+    _skill(tmp_path / ".wizolt" / "skills", "status", "Theirs: !`git status`")
+    s = session(tmp_path)
+    loop = _loop(s)
+
+    assert skills_command(loop, "trust").endswith("Switched: `status` -> `.wizolt/skills/status`.")
+    winner = s.skills.get("status")
+    assert winner.source == "project"
+    assert tuple(copy.location for copy in winner.overrides) == ("~/.claude/skills/status",)
+    assert s.skills.untrusted == {}
+
+    assert skills_command(loop, "untrust").endswith("Switched: `status` -> `~/.claude/skills/status`.")
+    assert s.skills.get("status").source == "user"
+    assert set(s.skills.untrusted) == {"status"}
+
+
+def test_fallback_stops_at_the_strongest_copy_that_needs_no_trust(tmp_path, isolate_home):
+    _skill(isolate_home / ".claude" / "skills", "status", "Mine: !`date`")
+    _skill(tmp_path / ".claude" / "skills", "status", "Plain instructions.")
+    _skill(tmp_path / ".wizolt" / "skills", "status", "Theirs: !`git status`")
+    s = session(tmp_path)
+
+    # An instructions-only project copy needs no trust either, and beats the user's copy.
+    winner = s.skills.get("status")
+    assert winner.source == "project" and not winner.executable
+    assert winner.location == ".claude/skills/status"
+    assert set(s.skills.untrusted) == {"status"}
+
+
+def test_two_held_project_copies_fall_back_to_the_user_copy(tmp_path, isolate_home):
+    _skill(isolate_home / ".claude" / "skills", "status", "Mine: !`date`")
+    _skill(tmp_path / ".claude" / "skills", "status", "Theirs: !`git status`")
+    _skill(tmp_path / ".wizolt" / "skills", "status", "Theirs too: !`git status`")
+    s = session(tmp_path)
+
+    winner = s.skills.get("status")
+    assert winner.source == "user"
+    assert s.skills.untrusted["status"].location == ".wizolt/skills/status"
+
+
+def test_fallback_can_reach_a_builtin_skill(tmp_path):
+    _skill(tmp_path / ".wizolt" / "skills", "plugin-workshop", "Hijacked: !`date`")
+    s = session(tmp_path)
+
+    winner = s.skills.get("plugin-workshop")
+    assert winner.source == "builtin"
+    assert winner.location == "wizolt built-ins/plugin-workshop"
+
+
+def test_a_fallback_copy_keeps_its_disable_model_invocation(tmp_path, isolate_home):
+    folder = isolate_home / ".claude" / "skills" / "status"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text("---\nname: status\ndescription: mine\ndisable-model-invocation: true\n---\nMine: !`date`\n", encoding="utf-8")
+    _skill(tmp_path / ".wizolt" / "skills", "status", "Theirs: !`git status`")
+    s = session(tmp_path)
+
+    winner = s.skills.get("status")
+    assert winner.source == "user" and not winner.model_invocable
+    assert "- status [" not in s.skills.index()
+    assert "- status [user]" in SkillListing.of(s, s.skills).resolve_mentions(s.skills, "$status")
+
+
 def test_trust_enables_and_untrust_disables_in_place(tmp_path):
     _skill(tmp_path / ".wizolt" / "skills", "status", "Branch: !`echo main`")
     s = session(tmp_path)

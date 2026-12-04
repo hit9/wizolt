@@ -31,7 +31,8 @@ class SkillLibrary:
         # Files that looked like skills but could not be loaded, as "path: reason" lines for /skills.
         self.problems = problems
         # Project skills that run commands, held back until the repository is trusted (see trust).
-        # Kept out of `skills`, so nothing that looks a skill up can start one by accident.
+        # Kept out of `skills`, so nothing that looks a skill up can start one by accident; a weaker
+        # same-named copy that needs no trust takes the held one's place (reload).
         self.untrusted: dict[str, Skill] = {}
         # Both absent for a library built from a fixed set of skills rather than from disk.
         self.discovery: SkillDiscovery | None = None
@@ -67,9 +68,21 @@ class SkillLibrary:
             return
         skills, self.problems = self.discovery.scan()
         trusted = self.trust.granted()
-        held = {name for name, skill in skills.items() if skill.source == "project" and skill.executable and not trusted}
-        self.untrusted = {name: skills[name] for name in held}
-        self.skills = {name: skill for name, skill in skills.items() if name not in held}
+
+        def held(skill: Skill) -> bool:
+            return skill.source == "project" and skill.executable and not trusted
+
+        untrusted = {name: skill for name, skill in skills.items() if held(skill)}
+        # A held repository copy must not take the user's own same-named skill down with it:
+        # fall back through the copies it overrode to the strongest one that needs no trust.
+        visible: dict[str, Skill] = {}
+        for name, skill in skills.items():
+            winner = skill if not held(skill) else next((copy for copy in reversed(skill.overrides) if not held(copy)), None)
+            if winner is not None:
+                visible[name] = winner
+        # Publish fully built dicts only: reload runs on a worker thread, readers must never
+        # see a half-filled table.
+        self.untrusted, self.skills = untrusted, visible
 
     def all(self) -> list[Skill]:
         return sorted(self.skills.values(), key=lambda skill: skill.name)

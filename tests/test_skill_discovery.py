@@ -59,7 +59,7 @@ def test_precedence_wizolt_over_agents_over_claude_over_user(tmp_path, isolate_h
     _skill(tmp_path / ".wizolt" / "skills", "guide", "wizolt")
     winner = session(tmp_path).skills.get("guide")
     assert winner.description == "wizolt"
-    assert winner.overrides == ("~/.claude/skills/guide", ".claude/skills/guide", ".agents/skills/guide")
+    assert tuple(copy.location for copy in winner.overrides) == ("~/.claude/skills/guide", ".claude/skills/guide", ".agents/skills/guide")
 
     output = _skills_output(session(tmp_path))
     assert "#### Overridden" in output
