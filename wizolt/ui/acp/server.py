@@ -465,8 +465,9 @@ class AcpServer:
 
     async def _refresh_models(self, session: Session, *, force: bool = False) -> tuple[str, ...]:
         """Cache the provider's discovered models for the option list. Best-effort: a failure
-        leaves the configured models in place and uncached, so a later provider switch retries.
-        Concurrent callers share one in-flight listing per provider identity."""
+        caches nothing, so the configured models remain and a later provider switch retries;
+        ``force`` refetches but keeps the last good entry on failure. Concurrent callers share
+        one in-flight listing per provider identity."""
         provider = session.config.provider
         key = self._models_key(provider)
         if not force and key in self._discovered_models:
@@ -695,9 +696,14 @@ class AcpServer:
                 # A deliberate refresh: refetch and show the same list the picker offers. A
                 # failed refresh keeps the last good listing in the picker.
                 discovered = await self._refresh_models(session, force=True)
-                result = "Discovered models:\n" + "\n".join(discovered) if discovered else "No remote models discovered (check the provider url/key)"
+                cached = self._discovered_models.get(self._models_key(session.config.provider), ())
                 if discovered:
+                    result = "Discovered models:\n" + "\n".join(discovered)
                     self._announce_config(session)
+                elif cached:
+                    result = "Refresh failed; keeping the last listing:\n" + "\n".join(cached)
+                else:
+                    result = "No remote models discovered (check the provider url/key)"
             elif name == "status":
                 result = self._status_text(session)
             else:

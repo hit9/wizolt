@@ -789,10 +789,12 @@ async def test_models_refresh_failure_keeps_the_last_good_listing(tmp_path, monk
 
     monkeypatch.setattr("wizolt.ui.acp.server.discover_models", fake)
     entry = {"url": "https://gw.test/v1", "key": "k1", "model": "qwen3.8-max"}
-    server, sid, result = await _provider_server(tmp_path, monkeypatch, _providers_data(tmp_path, {"default": entry}, "default"))
+    conn = FakeConnection()
+    server, sid, result = await _provider_server(tmp_path, monkeypatch, _providers_data(tmp_path, {"default": entry}, "default"), conn)
     try:
         assert "qwen4-max" in _model_values(result)
         await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/models"}]})
+        assert "Refresh failed; keeping the last listing" in "".join(u["content"]["text"] for u in updates(conn, "agent_message_chunk"))
         receipt = await server.handle_request("session/set_config_option", {"sessionId": sid, "configId": "model", "value": "qwen4-max"})
         assert "qwen4-max" in _model_values(receipt)
     finally:
