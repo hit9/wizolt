@@ -1,6 +1,9 @@
 """loop skills (split from tests/test_loop_commands.py)."""
 
 import colorsys
+import subprocess
+import sys
+import time
 from dataclasses import replace
 from itertools import pairwise
 
@@ -14,6 +17,7 @@ from wizolt.agent.engine import Agent
 from wizolt.agent.lifecycle import create_session
 from wizolt.agent.prompts import SYSTEM_PROMPT
 from wizolt.base import Text, ToolError
+from wizolt.session.jobs import BackgroundJob
 from wizolt.skill.library import SkillLibrary
 from wizolt.skill.listing import SkillListing
 from wizolt.tools import SkillTool, Tool
@@ -515,8 +519,9 @@ def test_status_view_refreshes_live_data_while_open(tmp_path, monkeypatch):
 
     assert value(screen(), "usage") == "1 request · 5.0K in · 100 out · 0% cached"
     loop.session.usage.add({"prompt_tokens": 6_000, "completion_tokens": 200}, budget=100_000)
-    loop.session.state.goal = "ship live status"
     assert value(screen(), "usage") == "2 requests · 11.0K in · 300 out · 0% cached"
+    # A Note-only change refreshes too, without any request moving.
+    loop.session.state.goal = "ship live status"
     view.handle_key("d", "d")
     assert "ship live status" in screen()
 
@@ -530,10 +535,11 @@ def test_status_view_recollects_only_when_data_changed(tmp_path, monkeypatch):
 
     view.fragments()
     view.fragments()
-    assert collects == []  # an unchanged fingerprint costs the comparison, not a collect
+    assert collects == [1]  # the first repaint recollects the caller's possibly-stale snapshot
     loop.session.usage.add({"prompt_tokens": 1, "completion_tokens": 1}, budget=100_000)
     view.fragments()
-    assert collects == [1]
+    view.fragments()
+    assert collects == [1, 1]  # one change, one collect; the unchanged repaint adds none
 
 
 def test_status_view_refresh_keeps_the_tab_and_scroll(tmp_path, monkeypatch):
@@ -543,9 +549,37 @@ def test_status_view_refresh_keeps_the_tab_and_scroll(tmp_path, monkeypatch):
     view.handle_key("3", "3")
     view.handle_key("j", "j")
     scroll = view.state.scroll
+    before = "".join(fragment[1] for fragment in view.fragments())
     loop.session.usage.add({"prompt_tokens": 6_000, "completion_tokens": 200}, budget=100_000)
-    view.fragments()
+    screen = "".join(fragment[1] for fragment in view.fragments())
+    assert screen != before  # the refresh really happened, within the scrolled window
     assert view.state.tab == 2 and view.state.scroll == scroll
+
+
+def test_status_view_refreshes_when_a_background_job_finishes(tmp_path, monkeypatch):
+    loop = status_loop(tmp_path)
+    proc = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+    loop.session.jobs["job.1"] = BackgroundJob(id="job.1", command="wait", process=proc, log_path="", started_at=time.monotonic())
+    view = StatusView(loop, StatusReport.of(loop).snapshot)
+    monkeypatch.setattr(view, "size", lambda: (100, 60))
+    view.handle_key("3", "3")  # the Usage tab carries Activity
+
+    def screen():
+        return "".join(fragment[1] for fragment in view.fragments())
+
+    assert "1 running of 1" in screen()
+    proc.stdin.close()
+    proc.wait()
+    assert "0 running of 1" in screen()
+
+
+def test_status_view_catches_changes_between_collect_and_open(tmp_path):
+    loop = status_loop(tmp_path)
+    snapshot = StatusSnapshot.collect(loop)
+    loop.session.usage.add({"prompt_tokens": 6_000, "completion_tokens": 200}, budget=100_000)
+    view = StatusView(loop, snapshot)
+    screen = "".join(fragment[1] for fragment in view.fragments())
+    assert value(screen, "usage") == "2 requests · 11.0K in · 300 out · 0% cached"
 
 
 async def test_status_command_shows_the_view_interactively_and_prints_otherwise(tmp_path):

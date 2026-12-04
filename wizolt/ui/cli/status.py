@@ -128,8 +128,6 @@ class StatusSnapshot:
     @classmethod
     def collect(cls, loop: CommandLoop) -> StatusSnapshot:
         session = loop.session
-        # Rebuild the estimate after resume; context_fill prefers the last actual request.
-        loop.agent.context.update_current_tokens(session.system_prompt)
         fill = session.context_fill()
         provider = session.config.provider
         context = ContextReading(
@@ -516,6 +514,10 @@ class StatusReport(WidthDependent):
 
     @classmethod
     def of(cls, loop: CommandLoop, *, full: bool = False) -> StatusReport:
+        # Rebuild the estimate after resume; context_fill prefers the last actual request. This
+        # write belongs to opening a report, not to collecting one: the live view recollects from
+        # the render path, which must not rewrite the calibration anchor mid-request.
+        loop.agent.context.update_current_tokens(loop.session.system_prompt)
         return cls(StatusSnapshot.collect(loop), full)
 
     def fragments(self, width: int) -> StyleAndTextTuples:
@@ -535,8 +537,8 @@ class StatusView:
     """The interactive report fits the active tab and scrolls it within the available height.
 
     The report stays live while it is open: each repaint compares a cheap fingerprint of the
-    session data behind it, and a changed one recollects the snapshot. Collecting is not free
-    (it rebuilds the context estimate), so an unchanged fingerprint costs only the comparison.
+    session data behind it, and a changed one recollects the snapshot -- a pure read, so the
+    render path never writes session state. An unchanged fingerprint costs only the comparison.
     The printed summary and `/status full` stay frozen records; only the open view refreshes."""
 
     def __init__(self, loop: CommandLoop, snapshot: StatusSnapshot) -> None:
@@ -544,14 +546,23 @@ class StatusView:
         self.tabs = StatusTabs(snapshot)
         self.state = TabbedViewState(TABS)
         self.details = False
-        self._fingerprint = self._data_fingerprint()
+        # The caller collected the snapshot before the modal opened; changes in that window must
+        # not be swallowed, so the first repaint recollects.
+        self._fingerprint: tuple[object, ...] | None = None
 
     def _data_fingerprint(self) -> tuple[object, ...]:
         """The live data the report shows, as fields cheap enough to read on every repaint:
         request counts and the last prompt (usage and context), the context epoch, the agent's
-        turn status, group counts, background job statuses, and the agent's Note."""
+        turn status, group counts, activity counts, MCP connections, the update check, background
+        job statuses, and the agent's Note."""
         session = self.loop.session
+        # A job's status is a poll cache: without polling here a finished job never changes the
+        # fingerprint, and the Activity row would sit at "running" until some other field moved.
+        for job in session.jobs.values():
+            job.update_status()
         counts = session.subagents.counts if session.subagents is not None else None
+        mcp = session.mcp
+        update = self.loop.presentation.update
         return (
             session.name,
             session.usage.calls,
@@ -561,6 +572,11 @@ class StatusView:
             session.state.last_turn_status,
             (counts.total, counts.running, counts.waiting) if counts is not None else None,
             tuple(job.status for job in session.jobs.values()),
+            len(session.messages),
+            session.state.turn_messages,
+            len(session.tool_results),
+            sum(mcp.connected(config.name) for config in mcp.parse_configs()) if mcp else 0,
+            (update.latest, update.checking, update.error),
             session.state.goal,
             tuple(session.state.plan),
             tuple(session.state.known),
@@ -581,8 +597,9 @@ class StatusView:
     def fragments(self) -> StyleAndTextTuples:
         fingerprint = self._data_fingerprint()
         if fingerprint != self._fingerprint:
-            self._fingerprint = fingerprint
-            self.tabs = StatusTabs(StatusSnapshot.collect(self.loop))
+            tabs = StatusTabs(StatusSnapshot.collect(self.loop))
+            # Commit only after a successful collect: a failed one must not advance the fingerprint.
+            self.tabs, self._fingerprint = tabs, fingerprint
         width, height = self.size()
         outer = frame_width(width - 2)
         inside = inner_width(outer)
