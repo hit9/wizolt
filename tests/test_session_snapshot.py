@@ -186,6 +186,32 @@ async def test_delta_omits_unchanged_turn_diffs_without_serializing_payload(tmp_
     assert "turn_diffs" not in lines[1]
     assert "turn_diffs_replace" not in lines[1]
 
+async def test_checkpoint_encodes_only_new_records(tmp_path, monkeypatch):
+    """Cached records are never re-encoded; a newly appended record is, and the delta carries
+    only that one. The encoder is patched before the first save: it is part of the memo key."""
+    s = session_with_data_dir(tmp_path)
+    encoded = []
+    original = SessionSnapshotCodec.tool_record
+
+    def counting(record):
+        encoded.append(record.key)
+        return original(record)
+
+    monkeypatch.setattr(SessionSnapshotCodec, "tool_record", counting)
+    s.store_tool_result("Bash", ["one"], "first")
+    s.record_tool_error("tr.1", "Bash", ["one"], "boom")
+    await s.save_snapshot()  # init
+    encoded.clear()
+
+    s.store_tool_result("Bash", ["two"], "second")
+    s.messages.append({"role": "user", "content": "next"})
+    await s.save_snapshot()  # delta
+
+    assert encoded == ["tr.2"]
+    lines = read_jsonl(log_path(s))
+    assert [r["key"] for r in lines[1]["tool_records"]] == ["tr.2"]
+    assert "tool_errors" not in lines[1]
+
 async def test_turn_diff_snapshots_survive_a_roundtrip(tmp_path):
     s = session_with_data_dir(tmp_path)
     s.store_turn_diff("tr.1", 1, "x.py", "-old\n+new\n", round=1)

@@ -180,3 +180,86 @@ async def test_materialized_tool_output_expires_with_its_tool_result(tmp_path):
     await s.save_snapshot()
 
     assert not os.path.exists(path)
+
+
+@pytest.mark.parametrize("mutation", ["unchanged", "append", "replace", "replace_then_append", "evict", "prune", "clear"])
+async def test_record_cache_preserves_sequence_changes(tmp_path, mutation):
+    """Cached record encodings must not change what a delta writes: appended records append,
+    rebound or shortened lists replace, and the memo never outlives the records it describes."""
+    from dataclasses import asdict
+
+    from wizolt.session import ToolResultRecord
+
+    s = session_with_data_dir(tmp_path)
+    s.store_tool_result("Bash", ["one"], "first output")
+    s.store_tool_result("Bash", ["two"], "second output")
+    s.record_tool_error("tr.1", "Bash", ["one"], "boom")
+    await s.save_snapshot()
+    if mutation == "append":
+        s.store_tool_result("Bash", ["three"], "third output")
+    if mutation == "replace":
+        s.tool_records = [ToolResultRecord(r.key, r.name, r.args, r.output + " changed") for r in s.tool_records]
+    if mutation == "replace_then_append":
+        s.tool_records = [ToolResultRecord(r.key, r.name, r.args, r.output + " changed") for r in s.tool_records]
+        s.store_tool_result("Bash", ["three"], "third output")
+    if mutation == "clear":
+        s.tool_records = []
+    if mutation == "evict":
+        s.tool_records.pop(0)
+    if mutation == "prune":
+        s.tool_records = s.tool_records[-1:]
+    expected = [asdict(r) for r in s.tool_records]
+    await s.save_snapshot()
+    restored, _, _ = SessionSnapshotStore.read_merged(log_path(s))
+    assert restored["tool_records"] == expected
+    delta = read_jsonl(log_path(s))[-1]
+    if mutation == "unchanged":
+        assert "tool_records" not in delta and "tool_records_replace" not in delta
+    elif mutation == "append":
+        assert delta["tool_records"] == expected[-1:]
+    else:
+        assert delta["tool_records_replace"] == expected
+    assert len(s._record_cache) == len(s.tool_records) + len(s.tool_errors)
+    s.close()
+
+
+def test_tool_records_are_frozen():
+    """The encoding memo trusts object identity; frozen records make that invariant enforceable."""
+    from dataclasses import FrozenInstanceError
+
+    from wizolt.session import ToolErrorRecord, ToolResultRecord
+
+    record = ToolResultRecord("tr.1", "Bash", [], "out")
+    with pytest.raises(FrozenInstanceError):
+        record.output = "changed"
+    error = ToolErrorRecord("tr.1", "Bash", [], "boom")
+    with pytest.raises(FrozenInstanceError):
+        error.error = "changed"
+
+
+async def test_resumed_session_first_delta_does_not_replace_records(tmp_path):
+    s = session_with_data_dir(tmp_path)
+    s.store_tool_result("Bash", ["pwd"], "/home")
+    await s.save_snapshot()
+    s.close()
+    restored = load_session(s.uid, config=s.config, cwd=str(tmp_path))
+    restored.messages.append({"role": "user", "content": "next"})
+    await restored.save_snapshot()
+    delta = read_jsonl(log_path(restored))[-1]
+    assert "tool_records" not in delta and "tool_records_replace" not in delta
+    restored.close()
+
+
+async def test_record_cache_follows_real_eviction_paths(tmp_path):
+    s = session_with_data_dir(tmp_path)
+    for i in range(401):
+        s.store_tool_result("Bash", [f"cmd {i}"], f"out {i}")
+    for i in range(6):
+        s.record_tool_error(f"tr.{i + 1}", "Bash", [], f"err {i}")
+    await s.save_snapshot()
+    assert len(s.tool_records) == 400 and len(s.tool_errors) == 5
+    assert len(s._record_cache) == 405
+    restored, _, _ = SessionSnapshotStore.read_merged(log_path(s))
+    assert [r["key"] for r in restored["tool_records"]] == [r.key for r in s.tool_records]
+    assert [e["key"] for e in restored["tool_errors"]] == [e.key for e in s.tool_errors]
+    s.close()

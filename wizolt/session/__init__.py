@@ -182,6 +182,10 @@ class Session:
     transcript_incomplete: bool = False
     _snapshot_saved: dict = field(default_factory=dict)
     _blobs_written: set[str] = field(default_factory=set)
+    # Identity-keyed memo of encoded tool records/errors: id(record) -> (record, encoded, digest).
+    # Runtime only, owned by SessionSnapshotCodec; entries for evicted records are dropped on the
+    # next marker pass. Records are immutable once stored, so an entry stays valid for its object.
+    _record_cache: dict = field(default_factory=dict, repr=False, compare=False)
     _meta_written: dict = field(default_factory=dict)
     _active_turn_messages: list[Json] = field(default_factory=list)
     _active_transcript_messages: list[Json] = field(default_factory=list)

@@ -9,6 +9,31 @@ document any retained cost. Update `baselines/` and this README's reference befo
 never accept a regression merely by replacing the baseline. If the environment or workload changed,
 remeasure the previous reference revision too so the comparison remains meaningful.
 
+## Snapshot record-cache branch review
+
+`agent/perf/snapshot-record-cache` against `616e47b8`, measured with the standalone
+[checkpoint probe](checkpoint.py) (not part of `run.py`'s suite): a session holding 400 tool
+records at the 6k-token output cap (~24KB each) plus a ~512KB compacted conversation,
+Linux ARM64 / CPython 3.14.7, nine samples per metric. The before revision ran from a
+temporary `git worktree` with the same probe file and the main project's interpreter.
+[Before](results/linux-arm64-py314-snapshot-record-cache-before.json) /
+[after](results/linux-arm64-py314-snapshot-record-cache-after.json).
+
+| Metric (median ms) | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| checkpoint.marker | 22.820 | 1.345 | -94.1% |
+| checkpoint.delta_empty | 23.813 | 1.448 | -93.9% |
+| checkpoint.incremental_save | 24.694 | 2.802 | -88.6% |
+
+The remaining incremental-save cost is the one new record's encoding plus the unchanged
+full-message digest. Record sequence digests changed representation (per-item digests
+combined); markers are in-process only and recomputed at load, so the on-disk format is
+unchanged. Reproduce the after side with:
+
+```sh
+uv run --no-sync python benchmarks/checkpoint.py LABEL REVISION > result.json
+```
+
 ## 0.82.0 release reference
 
 The [merged reference](baselines/linux-arm64-py314-0.82.0.json) measures `eeba8c1f`
