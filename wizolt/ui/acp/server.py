@@ -35,6 +35,7 @@ from wizolt.ui.reports import catalog_status, config_report, skills_listing
 
 if TYPE_CHECKING:
     from wizolt.agent.subagents import AgentEntry, Subagents
+    from wizolt.config import ProviderConfig
     from wizolt.session import QueuedInput, Session
 
 PROTOCOL_VERSION = 1
@@ -131,6 +132,7 @@ class AcpServer:
         self._notices = False
         self._compaction = False
         self._sessions: dict[str, _Entry] = {}
+        self._discovered_models: dict[tuple[str, str, str], tuple[str, ...]] = {}
         self._closing: set[asyncio.Task] = set()
 
     async def serve(self) -> None:
@@ -268,6 +270,10 @@ class AcpServer:
             await agent.start_session()
             if replay:
                 entry.bridge.replay_history()
+            # The first configOptions must already offer the provider's discovered models, so a
+            # client can pick one before its first prompt. Discovery is bounded (<=10s inside
+            # discover_models) and falls back to the configured list on failure.
+            await self._refresh_models(session)
             self._announce_commands(session.uid)
             result = {"modes": self._modes_state(session), "configOptions": self._config_options(session)}
             if not session.resumed:
@@ -438,13 +444,33 @@ class AcpServer:
 
     def _config_options(self, session: Session) -> list[dict]:
         provider = session.config.provider
-        models = [m for m in dict.fromkeys([*provider.available_models, provider.model]) if m]
+        discovered = self._discovered_models.get(self._models_key(provider), ())
+        models = [m for m in dict.fromkeys([*provider.available_models, provider.model, *discovered]) if m]
         return [
             self._select("model", "Model", provider.model, models, "model"),
             self._select("provider", "Provider", session.config.active_provider, list(session.config.providers)),
             self._select("reasoning", "Reasoning", provider.reasoning, session.policy.reasoning_choices(provider)),
             self._select("api", "API", provider.api, PROVIDER_API_CHOICES),
         ]
+
+    @staticmethod
+    def _models_key(provider: ProviderConfig) -> tuple[str, str, str]:
+        # The /models listing depends on the endpoint, the credentials and the wire; keying on
+        # them keeps one provider's (or one key's) results out of another's option list.
+        return (provider.url, provider.key, provider.api)
+
+    async def _refresh_models(self, session: Session) -> None:
+        """Cache the provider's discovered models for the option list. Best-effort: a failure
+        leaves the configured models in place and uncached, so a later switch retries."""
+        provider = session.config.provider
+        key = self._models_key(provider)
+        if key in self._discovered_models:
+            return
+        discovered = await discover_models(session.policy, session.uid, provider)
+        # A slow listing that lands after the user switched providers is dropped, not shown
+        # or cached under the provider they switched to.
+        if discovered and self._models_key(session.config.provider) == key:
+            self._discovered_models[key] = discovered
 
     @staticmethod
     def _select(option_id: str, name: str, current: str, values: list[str] | tuple[str, ...], category: str | None = None) -> dict:
@@ -492,6 +518,9 @@ class AcpServer:
             raise RpcError(INVALID_PARAMS, "config option value must be a non-empty string")
         session = entry.session
         self._set_option(session, config_id, value)
+        # The receipt must already list the new provider's models: a client sets the model
+        # immediately after switching provider, and a later async update would race it.
+        await self._refresh_models(session)
         write = asyncio.create_task(session.save_snapshot())
         entry.config_writes.add(write)
         try:
@@ -596,6 +625,7 @@ class AcpServer:
                 if not args:
                     raise RpcError(INVALID_PARAMS, f"Usage: /{name} VALUE")
                 result = self._set_option(session, "reasoning" if name == "reason" else name, args)
+                await self._refresh_models(session)
                 await session.save_snapshot()
                 self._announce_config(session)
             elif name == "yolo":
