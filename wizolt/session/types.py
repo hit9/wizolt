@@ -187,7 +187,7 @@ class AgentState:
         return "\n".join(rows)
 
 
-@dataclass
+@dataclass(frozen=True)
 class ToolResultRecord:
     key: str
     name: str
@@ -196,7 +196,7 @@ class ToolResultRecord:
     note: str = ""
 
 
-@dataclass
+@dataclass(frozen=True)
 class ToolErrorRecord:
     key: str
     name: str

@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-12-04T11:41:56.727130+00:00",
+  "label": "snapshot-record-cache-before",
+  "revision": "616e47b8",
+  "environment": {
+    "system": "Linux",
+    "release": "6.8.0-111-generic",
+    "machine": "aarch64",
+    "python": "3.14.7",
+    "implementation": "CPython",
+    "cpu_count": 8
+  },
+  "workload": {
+    "records": 400,
+    "record_output_bytes": 24560,
+    "messages": 109,
+    "samples": 9
+  },
+  "source": {
+    "sha256": "19efc804bf1edc79d6c3ef7498a772e5eb575919c993427803dda933f42afc1f"
+  },
+  "results": {
+    "checkpoint.marker_ms": {
+      "median_ms": 22.82,
+      "samples_ms": [
+        24.224,
+        22.685,
+        23.104,
+        22.821,
+        22.82,
+        22.74,
+        22.794,
+        22.852,
+        22.75
+      ]
+    },
+    "checkpoint.delta_empty_ms": {
+      "median_ms": 23.813,
+      "samples_ms": [
+        23.216,
+        26.224,
+        28.156,
+        26.582,
+        25.544,
+        23.467,
+        23.813,
+        23.687,
+        23.309
+      ]
+    },
+    "checkpoint.incremental_save_ms": {
+      "median_ms": 24.694,
+      "samples_ms": [
+        24.519,
+        24.783,
+        24.504,
+        24.527,
+        24.715,
+        24.694,
+        24.663,
+        25.107,
+        25.601
+      ]
+    }
+  }
+}
