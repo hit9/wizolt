@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed an intermittent failure in the MCP batch-connect test when the status bar spinner wrapped between renders.
+
 ## 0.84.0 - 2026-12-05
 
 - Refreshed the release performance reference on Linux ARM64 with CPython 3.14.7. All 12 benchmark output digests matched the remeasured 0.82.0 reference. [Measurements](https://github.com/hit9/wizolt/blob/v0.84.0/benchmarks/README.md#0840-release-reference).

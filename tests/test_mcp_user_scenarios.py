@@ -329,12 +329,14 @@ class TestMCPUserScenarios:
 
         connecting = asyncio.ensure_future(mcp_command(loop, "connect alpha beta"))
         await self.wait_for(lambda: all(event.is_set() for event in started.values()))
-        assert any(f"mcp {frame}0" in status_text() for frame in StatusBar.SPINNER_FRAMES)
+        text = status_text()  # Compare all candidate frames against the same render.
+        assert any(f"mcp {frame}0" in text for frame in StatusBar.SPINNER_FRAMES)
 
         release["alpha"].set()
         await self.wait_for(lambda: s.mcp.connected("alpha"))
         assert s.mcp.discovery_status == "discovering"
-        assert any(f"mcp {frame}1" in status_text() for frame in StatusBar.SPINNER_FRAMES)
+        text = status_text()
+        assert any(f"mcp {frame}1" in text for frame in StatusBar.SPINNER_FRAMES)
 
         release["beta"].set()
         result = await connecting
