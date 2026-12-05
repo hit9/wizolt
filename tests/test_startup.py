@@ -138,3 +138,41 @@ def test_lower_layer_imports_do_not_assemble_an_application(module):
         "assert not forbidden, forbidden"
     )
     subprocess.run([sys.executable, "-c", probe], check=True, capture_output=True)
+
+
+def test_immediate_exit_joins_the_inflight_warmup_import_and_skips_the_rest(tmp_path):
+    """Quitting mid-warm-up exits cleanly, waiting out only the import already in flight.
+
+    A daemon warm-up thread abandoned at finalization is killed mid-GIL-acquisition on Python
+    3.11, and the forced unwind through a native SDK frame can abort the process
+    ("FATAL: exception not rethrown"). The join before finalization is what removes the race;
+    the stop flag keeps an immediate exit from waiting out the whole module list."""
+    script = (
+        "import importlib.abc, importlib.machinery, sys, threading, time\n"
+        "from pathlib import Path\n"
+        "tmp = Path(sys.argv[1])\n"
+        "started = threading.Event()\n"
+        "class Loader(importlib.abc.Loader):\n"
+        "    def create_module(self, spec): return None\n"
+        "    def exec_module(self, module):\n"
+        "        if module.__name__ == 'warm_first':\n"
+        "            started.set()\n"
+        "            time.sleep(0.2)\n"
+        "            (tmp / 'first').touch()\n"
+        "        else:\n"
+        "            (tmp / 'second').touch()\n"
+        "class Finder(importlib.abc.MetaPathFinder):\n"
+        "    def find_spec(self, fullname, path=None, target=None):\n"
+        "        if fullname in ('warm_first', 'warm_second'):\n"
+        "            return importlib.machinery.ModuleSpec(fullname, Loader())\n"
+        "sys.meta_path.insert(0, Finder())\n"
+        "from wizolt.__main__ import warm_imports\n"
+        "warm_imports(['warm_first', 'warm_second'], start=True)\n"
+        "assert started.wait(5)\n"
+    )
+    result = subprocess.run([sys.executable, "-c", script, str(tmp_path)], check=False, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert "FATAL" not in result.stderr
+    # The in-flight import ran to completion before exit; the queued one was skipped.
+    assert (tmp_path / "first").exists()
+    assert not (tmp_path / "second").exists()
