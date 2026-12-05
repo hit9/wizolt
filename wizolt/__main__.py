@@ -144,23 +144,34 @@ def warm_imports(modules: list[str], *, start: bool = True) -> threading.Thread:
       `anthropic` and `openai` do not import each other, and their shared dependencies form a DAG,
       so the lock-wait graph has no cycle. `_DeadlockError` detection is the backstop if that ever
       stops being true.
-    - The thread is a daemon because warming must never delay exit. CPython freezes daemon threads
-      at finalization rather than letting them run against a torn-down import system, so quitting
-      mid-import is silent.
+    - The thread is non-daemon and stops between modules once exit begins. A daemon thread
+      still importing at finalization is killed mid-GIL-acquisition on Python 3.11
+      (`PyThread_exit_thread` from `take_gil`), and that forced unwind through a native SDK
+      frame can abort the whole process ("FATAL: exception not rethrown"); 3.13+ freezes
+      daemon threads instead, but 3.11 is supported. `threading._shutdown` joins this thread
+      before finalization, and the threading-atexit stop below runs before that join, so an
+      immediate exit waits out only the import already in flight, never the whole list.
 
     Verified by stress test: a barrier-synchronized four-way race and repeated immediate-exit runs
     produce no deadlock, no exception, and no stderr noise.
     """
+
+    stop = threading.Event()
 
     def load() -> None:
         # Warming is only an optimization, and an uncaught failure here would print a thread
         # traceback over the live prompt. Any real problem resurfaces on the request path, which
         # imports the same modules and reports the failure to the user.
         for name in modules:
+            if stop.is_set():
+                return
             with contextlib.suppress(Exception):
                 importlib.import_module(name)
 
-    thread = threading.Thread(target=load, name="import-warmup", daemon=True)
+    thread = threading.Thread(target=load, name="import-warmup")
+    # Threading's own atexit hooks run before _shutdown joins non-daemon threads, so this
+    # bounds the exit wait to the one import already in flight.
+    threading._register_atexit(stop.set)  # type: ignore[attr-defined] - private, but the only hook that runs before the join
     if start:
         thread.start()
     return thread
