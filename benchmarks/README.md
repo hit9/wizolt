@@ -9,6 +9,18 @@ document any retained cost. Update `baselines/` and this README's reference befo
 never accept a regression merely by replacing the baseline. If the environment or workload changed,
 remeasure the previous reference revision too so the comparison remains meaningful.
 
+## 0.84.0 release reference
+
+The [merged reference](baselines/linux-arm64-py314-0.84.0.json) measures `a3ad2eca`
+against the [remeasured 0.82.0 reference](results/linux-arm64-py314-before-0.84.0.json)
+at `eeba8c1f`. Both runs used Linux ARM64, CPython 3.14.7 and nine samples per timing
+metric. All 12 output digests matched. The two-width replay probe retained 1,566 fewer bytes.
+
+The full run measured a fresh interpreter importing `wizolt.model` at 76.91 ms before and
+84.65 ms after. An [isolated repeat](results/linux-arm64-py314-0.84.0-model-import-repeat.json)
+ran four batches of nine per revision in both orders. The pooled medians were 81.06 and
+81.47 ms, a 0.5% difference.
+
 ## Mutable tool arguments in checkpoints
 
 The checkpoint probe ran against `0a11f81c` and the fix on `agent/fix/post-v083-review` using the same Linux ARM64 machine and CPython 3.14.7 environment. It holds 400 tool records with about 24 KB of output each and a 512 KB conversation. Each figure is the median of nine samples. [Before](results/linux-arm64-py314-post-v083-review-before.json) · [After](results/linux-arm64-py314-post-v083-review-after.json)

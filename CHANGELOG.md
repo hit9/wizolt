@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.84.0 - 2026-12-05
+
+- Refreshed the release performance reference on Linux ARM64 with CPython 3.14.7. All 12 benchmark output digests matched the remeasured 0.82.0 reference. [Measurements](https://github.com/hit9/wizolt/blob/v0.84.0/benchmarks/README.md#0840-release-reference).
+
 - Skill hooks and pre-approved tools follow the loaded copy across reload and resume. Switching to a different same-named copy requires loading it. Older snapshots with name-only activations restore a sole installed copy and require a fresh load for ambiguous names.
 - ACP model discovery now scopes shared listings to the effective request headers, including expanded session IDs, and bounds each lookup to ten seconds. A successful empty refresh clears retired models. Failed or malformed responses keep the last good list, and a provider switch during refresh discards the stale command output.
 - Opening `/status` during a turn preserves its context calibration estimate. The open panel tracks skill and hook counts, context estimate changes and plan edits.
