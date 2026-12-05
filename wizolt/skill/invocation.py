@@ -98,8 +98,7 @@ class Invocation:
 
         Activation follows the commands, so a load cancelled halfway leaves nothing in force."""
         body = await self.run_commands(session.cwd, session.settings.shell_timeout)
-        if self.skill.name not in session.active_skills:
-            session.active_skills.append(self.skill.name)
+        session.active_skills[self.skill.name] = self.skill.dir
         attributes = {"name": self.skill.name, "source": self.skill.source}
         if self.arguments.text:
             attributes["args"] = self.arguments.text

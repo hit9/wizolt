@@ -151,8 +151,9 @@ at most 8,000 characters of output, since the result stays in the conversation.
 ### Hooks and pre-approved tools
 
 A skill can carry [hooks](hooks.md) and an `allowed-tools` list. Both take effect the first
-time the skill loads and last for the rest of the session, including after you resume it. The
-agent is told what the skill put in force.
+time the skill loads and remain active after you resume the session. If trust or discovery
+switches a name to another copy, load that copy to activate its hooks and tool permissions.
+The agent is told what each load puts in force.
 
 ```markdown
 ---

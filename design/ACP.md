@@ -108,12 +108,12 @@ structured frontend uses them the same way.
   replying and merge its listing with the configured models: a client must be able to pick a
   discovered model from the receipt itself, before its first prompt — a later `config_option_update`
   would race the client's immediate `set_config_option`. The listing is cached per provider identity
-  (endpoint, key, wire, entry headers; hashed) for the connection's lifetime and concurrent callers
+  (endpoint, key, wire and effective request headers, hashed) for the connection's lifetime and concurrent callers
   share one in-flight listing. A late listing is stored under the identity it was fetched for, so it
   never surfaces under another provider even if the originating session already switched away.
-  Discovery stays best-effort: bounded by `discover_models`' own timeout, empty on any failure, and
+  Discovery stays best-effort: a lookup has a ten-second deadline, failures leave the cache intact, and
   only opening a session or changing provider/api retries it. `/models` forces a fresh listing and
-  announces the updated picker; a failed refresh keeps the last good listing.
+  announces the updated picker, including when a successful empty listing clears retired models.
 - **Subagents reuse the group's seams.** When the client advertises `subagents`, `AcpSubagents`
   wires the existing `on_created`/`on_changed`/`on_archived`/`driver` callbacks: announce each child via `subagent_update` on its parent, route the
   child's events through its own `AcpBridge`, and drive child turns with `Agent.run`. The subagent core

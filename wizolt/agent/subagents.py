@@ -223,6 +223,8 @@ class Subagents:
         session.listed = False
         session.subagents = self
         session.skills, session.mcp, session.catalog = root.skills, root.mcp, root.catalog
+        if session.resumed and session.skills is not None:
+            session.skills.bind_legacy_activations(session.active_skills)
         session.system_info = root.system_info
         # Attachment adds the guard once. Child snapshots persist semantic messages, not this
         # runtime prompt; nested creation starts from root.system_prompt to avoid repeated guards.

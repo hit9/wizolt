@@ -54,7 +54,7 @@ async def test_skill_hooks_start_at_load_and_the_model_is_told(tmp_path, isolate
     assert (tmp_path / "before").exists()  # not loaded yet: nothing in force
 
     block = await SkillTool(s, ["deploy"]).call()
-    assert s.active_skills == ["deploy"]
+    assert list(s.active_skills) == ["deploy"]
     assert block.endswith("In force for the rest of this session:\n- hooks: PreToolUse(Bash)")
 
     [after] = await runner.run([_bash("touch after")])
@@ -75,7 +75,7 @@ async def test_a_loaded_skill_deleted_from_disk_enforces_nothing(tmp_path, isola
 
     [message] = await runner.run([_bash("touch after-delete")])
 
-    assert s.active_skills == ["deploy"]  # still recorded, so it would return with the file
+    assert list(s.active_skills) == ["deploy"]  # still recorded, so it would return with the file
     assert (tmp_path / "after-delete").exists()
     assert "blocked" not in message["content"]
 
@@ -86,7 +86,7 @@ async def test_a_mention_names_the_skill_without_activating_it(tmp_path, isolate
 
     [block] = await Agent(s, output_fn=lambda _text: None).mention_messages("$deploy")
 
-    assert s.active_skills == []  # activation follows the model's load, not the naming
+    assert not s.active_skills  # activation follows the model's load, not the naming
     assert "- deploy [user]: deploy" in block["content"]
 
 
@@ -172,7 +172,7 @@ async def test_resume_restores_what_the_session_loaded(tmp_path, isolate_home):
 
     restored = load_session(s.uid, config=s.config)
     restored.settings.yolo = True
-    assert restored.active_skills == ["deploy"]
+    assert list(restored.active_skills) == ["deploy"]
     runner, _ = _runner(restored)
     [message] = await runner.run([_bash("touch resumed")])
     assert "blocked by PreToolUse hook" in message["content"]
@@ -190,6 +190,56 @@ async def test_a_child_does_not_inherit_the_parents_loaded_skills(tmp_path, isol
 
     [message] = await runner.run([_bash("touch from-worker")])
 
-    assert worker.active_skills == []
+    assert not worker.active_skills
     assert (tmp_path / "from-worker").exists()
     assert "blocked" not in message["content"]
+
+
+async def test_switching_skill_copies_requires_a_load_before_hooks_change(tmp_path, isolate_home):
+    _user_skill(isolate_home, "deploy", "allowed-tools: Read\n")
+    folder = tmp_path / ".wizolt" / "skills" / "deploy"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(f"---\nname: deploy\ndescription: deploy\n{GUARD}---\nbody\n")
+    s = session(tmp_path)
+    assert s.skills.get("deploy").source == "user"
+    await SkillTool(s, ["deploy"]).call()
+    read = ToolCall("read", "Read", ["guide.txt"])
+    assert s.skills.approves(s.active_skills, read)
+    s.skills.trust.grant()
+    s.skills.reload()
+    assert s.skills.get("deploy").source == "project"
+    assert not s.shell_hooks.active(s)
+    assert not s.skills.approves(s.active_skills, read)
+    await SkillTool(s, ["deploy"]).call()
+    assert s.shell_hooks.active(s)
+    s.skills.trust.revoke()
+    s.skills.reload()
+    assert not s.shell_hooks.active(s)
+    assert not s.skills.approves(s.active_skills, read)
+
+
+@pytest.mark.parametrize("has_duplicate", [False, True])
+async def test_resume_binds_legacy_skill_names_only_when_unambiguous(tmp_path, isolate_home, has_duplicate):
+    from test_session_persistence import log_path, session_with_data_dir, write_log
+
+    _user_skill(isolate_home, "deploy", GUARD)
+    s = session_with_data_dir(tmp_path)
+    s.messages.append({"role": "user", "content": "deploy"})
+    await s.save_snapshot()
+    s.close()
+    write_log(log_path(s), {"active_skills": ["deploy"]}, mode="a")
+    if has_duplicate:
+        folder = tmp_path / ".wizolt" / "skills" / "deploy"
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(f"---\nname: deploy\ndescription: duplicate\n{GUARD}---\nbody\n")
+    restored = load_session(s.uid, config=s.config, cwd=str(tmp_path))
+    try:
+        assert bool(restored.shell_hooks.active(restored)) == (not has_duplicate)
+        await restored.save_snapshot()
+    finally:
+        restored.close()
+    again = load_session(s.uid, config=s.config, cwd=str(tmp_path))
+    try:
+        assert bool(again.shell_hooks.active(again)) == (not has_duplicate)
+    finally:
+        again.close()

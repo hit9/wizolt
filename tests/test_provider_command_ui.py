@@ -746,3 +746,26 @@ async def test_switching_provider_stays_quiet_when_the_effort_still_fits(tmp_pat
 
     assert await provider(command_loop, "deep") == "Set provider = deep"
     assert session.config.provider.reasoning == "high"
+
+
+@pytest.mark.parametrize("page", [{"data": []}, {"data": 5}, {"error": "unavailable"}])
+async def test_discovery_distinguishes_empty_and_invalid_listings(tmp_path, monkeypatch, page):
+    from wizolt.model.discovery import discover_models
+
+    command_loop = loop(tmp_path)
+    provider = command_loop.session.config.provider
+    provider.url = "https://example.com/v1"
+    provider.key = "secret"
+
+    class Client:
+        async def close(self):
+            pass
+
+        async def list(self):
+            return page
+
+    client = Client()
+    client.models = client
+    monkeypatch.setattr(openai_module, "AsyncOpenAI", lambda **kwargs: client)
+    result = await discover_models(command_loop.session.policy, command_loop.session.uid, provider)
+    assert result == (() if page.get("data") == [] else None)

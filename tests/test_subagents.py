@@ -1718,8 +1718,8 @@ async def test_forked_skill_uses_a_child_without_forking_again(group, isolate_ho
     entry = next(entry for entry in group.entries.values() if entry.agent is not group.root)
     assert entry.agent.session.config.provider.model == "o3"
     assert root.config.provider.model == "gpt-4"
-    assert entry.agent.session.active_skills == ["inspect"]
-    assert root.active_skills == []
+    assert list(entry.agent.session.active_skills) == ["inspect"]
+    assert not root.active_skills
     assert "Check the parser carefully" in str(requests[1])
     assert not SkillTool(entry.agent.session, ["inspect"]).fork_order
     assert entry.agent.session.agent_name == dict(skill.approval_view().rows)["agent"]
@@ -1756,7 +1756,7 @@ async def test_forked_skills_respect_running_limit_without_falling_back_inline(g
     with pytest.raises(ToolError, match=error):
         await SkillTool(root, ["inspect"]).call()
     assert len(group.entries) == 2 * limit + 1
-    assert root.active_skills == [] and root.messages == []
+    assert not root.active_skills and root.messages == []
     release.set()
     if busy is not None:
         await finished(group, busy)
