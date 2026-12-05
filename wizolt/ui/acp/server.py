@@ -13,10 +13,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import os
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -35,6 +36,7 @@ from wizolt.ui.reports import catalog_status, config_report, skills_listing
 
 if TYPE_CHECKING:
     from wizolt.agent.subagents import AgentEntry, Subagents
+    from wizolt.config import ProviderConfig
     from wizolt.session import QueuedInput, Session
 
 PROTOCOL_VERSION = 1
@@ -75,6 +77,7 @@ class _Entry:
     turn: asyncio.Task | None = None
     prompts: set[asyncio.Task] = field(default_factory=set)
     config_writes: set[asyncio.Task] = field(default_factory=set)
+    refreshes: set[asyncio.Task] = field(default_factory=set)
 
     def cancel_prompts(self) -> None:
         # A second cancellation can interrupt an async cleanup already unwinding.
@@ -131,6 +134,8 @@ class AcpServer:
         self._notices = False
         self._compaction = False
         self._sessions: dict[str, _Entry] = {}
+        self._discovered_models: dict[str, tuple[str, ...]] = {}
+        self._model_lookups: dict[str, asyncio.Task] = {}
         self._closing: set[asyncio.Task] = set()
 
     async def serve(self) -> None:
@@ -268,6 +273,10 @@ class AcpServer:
             await agent.start_session()
             if replay:
                 entry.bridge.replay_history()
+            # The first configOptions must already offer the provider's discovered models, so a
+            # client can pick one before its first prompt. Discovery is bounded (<=10s inside
+            # discover_models) and falls back to the configured list on failure.
+            await self._refresh_models(session)
             self._announce_commands(session.uid)
             result = {"modes": self._modes_state(session), "configOptions": self._config_options(session)}
             if not session.resumed:
@@ -438,13 +447,49 @@ class AcpServer:
 
     def _config_options(self, session: Session) -> list[dict]:
         provider = session.config.provider
-        models = [m for m in dict.fromkeys([*provider.available_models, provider.model]) if m]
+        discovered = self._discovered_models.get(self._models_key(provider), ())
+        models = [m for m in dict.fromkeys([*provider.available_models, *discovered, provider.model]) if m]
         return [
             self._select("model", "Model", provider.model, models, "model"),
             self._select("provider", "Provider", session.config.active_provider, list(session.config.providers)),
             self._select("reasoning", "Reasoning", provider.reasoning, session.policy.reasoning_choices(provider)),
             self._select("api", "API", provider.api, PROVIDER_API_CHOICES),
         ]
+
+    @staticmethod
+    def _models_key(provider: ProviderConfig) -> str:
+        # The /models listing depends on the endpoint, the credentials, the wire and the entry's
+        # own headers. Hash the identity so the cache never holds a printable copy of the key.
+        identity = "\x00".join([provider.url, provider.key, provider.api, *(f"{name}: {value}" for name, value in sorted(provider.headers.items()))])
+        return hashlib.sha256(identity.encode()).hexdigest()
+
+    async def _refresh_models(self, session: Session, *, force: bool = False) -> tuple[str, ...]:
+        """Cache the provider's discovered models for the option list. Best-effort: a failure
+        caches nothing, so the configured models remain and a later provider switch retries;
+        ``force`` refetches but keeps the last good entry on failure. Concurrent callers share
+        one in-flight listing per provider identity."""
+        provider = session.config.provider
+        key = self._models_key(provider)
+        if not force and key in self._discovered_models:
+            return self._discovered_models[key]
+        lookup = self._model_lookups.get(key)
+        if lookup is None:
+            # A snapshot: the entry stays mutable while the listing is in flight, and the
+            # cache key must keep describing the identity the request actually used.
+            lookup = asyncio.create_task(self._lookup_models(session, replace(provider), key))
+            self._model_lookups[key] = lookup
+            lookup.add_done_callback(lambda _task: self._model_lookups.pop(key, None))
+        # A cancelled waiter (session close) must not cancel the shared listing.
+        return await asyncio.shield(lookup)
+
+    async def _lookup_models(self, session: Session, provider: ProviderConfig, key: str) -> tuple[str, ...]:
+        discovered = await discover_models(session.policy, session.uid, provider)
+        # Store under the identity the listing was fetched for, even if the originating
+        # session already switched away: other waiters may still need it, and the option
+        # list reads by the current identity, so it can never surface under another provider.
+        if discovered:
+            self._discovered_models[key] = discovered
+        return discovered
 
     @staticmethod
     def _select(option_id: str, name: str, current: str, values: list[str] | tuple[str, ...], category: str | None = None) -> dict:
@@ -492,6 +537,21 @@ class AcpServer:
             raise RpcError(INVALID_PARAMS, "config option value must be a non-empty string")
         session = entry.session
         self._set_option(session, config_id, value)
+        if config_id in {"provider", "api"}:
+            # The receipt must already list the new provider's models: a client sets the model
+            # immediately after switching provider, and a later async update would race it.
+            refresh = asyncio.create_task(self._refresh_models(session))
+            entry.refreshes.add(refresh)
+            try:
+                await refresh
+            except asyncio.CancelledError:
+                if self._sessions.get(session.uid) is entry:
+                    raise
+                raise RpcError(INVALID_PARAMS, "Session closed") from None
+            finally:
+                entry.refreshes.discard(refresh)
+            if self._sessions.get(session.uid) is not entry:
+                raise RpcError(INVALID_PARAMS, "Session closed")
         write = asyncio.create_task(session.save_snapshot())
         entry.config_writes.add(write)
         try:
@@ -596,6 +656,8 @@ class AcpServer:
                 if not args:
                     raise RpcError(INVALID_PARAMS, f"Usage: /{name} VALUE")
                 result = self._set_option(session, "reasoning" if name == "reason" else name, args)
+                if name in {"provider", "api"}:
+                    await self._refresh_models(session)
                 await session.save_snapshot()
                 self._announce_config(session)
             elif name == "yolo":
@@ -631,8 +693,17 @@ class AcpServer:
             elif name == "catalog":
                 result = catalog_status(session) if args in ("", "status") else "Catalog sync stays in the terminal"
             elif name == "models":
-                discovered = await discover_models(session.policy, session.uid, session.config.provider)
-                result = "Discovered models:\n" + "\n".join(discovered) if discovered else "No remote models discovered (check the provider url/key)"
+                # A deliberate refresh: refetch and show the same list the picker offers. A
+                # failed refresh keeps the last good listing in the picker.
+                discovered = await self._refresh_models(session, force=True)
+                cached = self._discovered_models.get(self._models_key(session.config.provider), ())
+                if discovered:
+                    result = "Discovered models:\n" + "\n".join(discovered)
+                    self._announce_config(session)
+                elif cached:
+                    result = "Refresh failed; keeping the last listing:\n" + "\n".join(cached)
+                else:
+                    result = "No remote models discovered (check the provider url/key)"
             elif name == "status":
                 result = self._status_text(session)
             else:
@@ -670,10 +741,12 @@ class AcpServer:
     async def _settle_entry(self, entry: _Entry) -> None:
         prompts = tuple(entry.prompts)
         entry.cancel_prompts()
+        for refresh in tuple(entry.refreshes):
+            refresh.cancel()
         if entry.turn is not None:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await entry.turn
-        await asyncio.gather(*prompts, *entry.config_writes, return_exceptions=True)
+        await asyncio.gather(*prompts, *entry.config_writes, *entry.refreshes, return_exceptions=True)
         if entry.discovery is not None:
             entry.discovery.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -690,3 +763,7 @@ class AcpServer:
             await self._settle_entry(entry)
         self._sessions.clear()
         await asyncio.gather(*self._closing)
+        lookups = tuple(self._model_lookups.values())
+        for lookup in lookups:
+            lookup.cancel()
+        await asyncio.gather(*lookups, return_exceptions=True)
