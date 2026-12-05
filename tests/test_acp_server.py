@@ -533,7 +533,7 @@ async def test_resume_retries_discovery_and_lists_found_models(tmp_path, monkeyp
         calls.append(provider.key)
         # The first listing fails; a later attempt succeeds and must not be blocked by a
         # cached failure.
-        return ("qwen4-max",) if len(calls) > 1 else ()
+        return ("qwen4-max",) if len(calls) > 1 else None
 
     monkeypatch.setattr("wizolt.ui.acp.server.discover_models", fake)
     entry = {"url": "https://gw.test/v1", "key": "k1", "model": "qwen3.8-max"}
@@ -587,7 +587,6 @@ async def test_discovery_failure_keeps_configured_models_selectable(tmp_path, mo
 
     async def fake(policy, uid, provider):
         calls.append(provider.key)
-        return ()
 
     monkeypatch.setattr("wizolt.ui.acp.server.discover_models", fake)
     entry = {"url": "https://gw.test/v1", "key": "k1", "model": "qwen3.8-max", "available_models": ["manual-model"]}
@@ -722,7 +721,7 @@ async def test_models_command_refreshes_the_picker(tmp_path, monkeypatch):
 
     async def fake(policy, uid, provider):
         calls.append(provider.key)
-        return ("qwen4-max",) if len(calls) > 1 else ()
+        return ("qwen4-max",) if len(calls) > 1 else None
 
     monkeypatch.setattr("wizolt.ui.acp.server.discover_models", fake)
     entry = {"url": "https://gw.test/v1", "key": "k1", "model": "qwen3.8-max"}
@@ -750,7 +749,7 @@ async def test_shared_listing_survives_the_originator_switching_away(tmp_path, m
         if provider.key == "k2":
             return ("beta-model",)
         if calls.count("k1") == 1:
-            return ()  # the first alpha listing fails, so nothing is cached
+            return None  # the first alpha listing fails, so nothing is cached
         entered.set()
         await release.wait()
         return ("alpha-model",)
@@ -785,7 +784,7 @@ async def test_models_refresh_failure_keeps_the_last_good_listing(tmp_path, monk
 
     async def fake(policy, uid, provider):
         calls.append(provider.key)
-        return ("qwen4-max",) if len(calls) == 1 else ()
+        return ("qwen4-max",) if len(calls) == 1 else None
 
     monkeypatch.setattr("wizolt.ui.acp.server.discover_models", fake)
     entry = {"url": "https://gw.test/v1", "key": "k1", "model": "qwen3.8-max"}
@@ -1511,5 +1510,92 @@ async def test_cancel_while_image_is_being_admitted(tmp_path, monkeypatch):
         server.handle_notification("session/cancel", {"sessionId": sid})
         assert await asyncio.wait_for(pending, 2) == {"stopReason": "cancelled"}
         assert entry.agent.model.calls == 0
+    finally:
+        await server.close()
+
+
+async def test_model_listing_cache_respects_session_header_templates(tmp_path, monkeypatch):
+    async def listing(policy, uid, provider):
+        return (f"model-{uid}",)
+
+    monkeypatch.setattr("wizolt.ui.acp.server.discover_models", listing)
+    entry = {"url": "https://gw.test/v1", "key": "k1", "model": "base", "headers": {"x-scope": "{session_id}"}}
+    server, sid, first = await _provider_server(tmp_path, monkeypatch, _providers_data(tmp_path, {"default": entry}, "default"))
+    try:
+        second = await server.handle_request("session/new", {"cwd": str(tmp_path)})
+        assert _model_values(first) == [f"model-{sid}", "base"]
+        assert _model_values(second) == [f"model-{second['sessionId']}", "base"]
+    finally:
+        await server.close()
+
+
+async def test_successful_empty_model_refresh_removes_old_models(tmp_path, monkeypatch):
+    pages = iter([("retired",), ()])
+
+    async def listing(policy, uid, provider):
+        return next(pages)
+
+    monkeypatch.setattr("wizolt.ui.acp.server.discover_models", listing)
+    entry = {"url": "https://gw.test/v1", "key": "k1", "model": "base"}
+    conn = FakeConnection()
+    server, sid, first = await _provider_server(tmp_path, monkeypatch, _providers_data(tmp_path, {"default": entry}, "default"), conn)
+    try:
+        assert _model_values(first) == ["retired", "base"]
+        await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/models"}]})
+        assert _model_values(updates(conn, "config_option_update")[-1]) == ["base"]
+        assert _model_values(await server.handle_request("session/new", {"cwd": str(tmp_path)})) == ["base"]
+    finally:
+        await server.close()
+
+
+async def test_models_command_discards_a_late_reply_after_switch(tmp_path, monkeypatch):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    refreshing = False
+
+    async def listing(policy, uid, provider):
+        if provider.key == "alpha" and refreshing:
+            entered.set()
+            await release.wait()
+            return ("retired-alpha",)
+        return (provider.key,)
+
+    monkeypatch.setattr("wizolt.ui.acp.server.discover_models", listing)
+    entries = {name: {"url": "https://gw.test/v1", "key": name, "model": name} for name in ("alpha", "beta")}
+    conn = FakeConnection()
+    server, sid, _ = await _provider_server(tmp_path, monkeypatch, _providers_data(tmp_path, entries, "alpha"), conn)
+    slow = None
+    try:
+        refreshing = True
+        slow = asyncio.create_task(server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/models"}]}))
+        await entered.wait()
+        await server.handle_request("session/set_config_option", {"sessionId": sid, "configId": "provider", "value": "beta"})
+        release.set()
+        await slow
+        output = "".join(update["content"]["text"] for update in updates(conn, "agent_message_chunk"))
+        assert "Provider changed" in output and "retired-alpha" not in output
+    finally:
+        release.set()
+        if slow is not None:
+            await asyncio.gather(slow, return_exceptions=True)
+        await server.close()
+
+
+async def test_slow_model_listing_has_a_total_deadline(tmp_path, monkeypatch):
+    cancelled = asyncio.Event()
+
+    async def stalled(policy, uid, provider):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    monkeypatch.setattr("wizolt.ui.acp.server.discover_models", stalled)
+    entry = {"url": "https://gw.test/v1", "key": "k1", "model": "base", "timeout": 1}
+    async with asyncio.timeout(5):
+        server, _, first = await _provider_server(tmp_path, monkeypatch, _providers_data(tmp_path, {"default": entry}, "default"))
+    try:
+        assert cancelled.is_set()
+        assert _model_values(first) == ["base"]
     finally:
         await server.close()

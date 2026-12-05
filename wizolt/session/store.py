@@ -674,7 +674,7 @@ class SessionSnapshotStore:
             agent_name=str(data.get("agent_name", "main")),
             agent_parent=str(data.get("agent_parent", "")),
             subagent_entries=SessionSnapshotCodec.subagent_entries(data.get("subagent_entries") or []),
-            active_skills=[name for name in data.get("active_skills") or [] if isinstance(name, str)],
+            active_skills=SessionSnapshotCodec.active_skills(data.get("active_skills")),
             messages=messages,
             transcript_messages=transcript_messages,
             state=SessionSnapshotCodec.agent_state(data.get("state", {})),

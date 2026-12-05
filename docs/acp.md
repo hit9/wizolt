@@ -39,8 +39,8 @@ editor never needs the keys.
   model, provider, reasoning effort and API wire from the editor. The model list offers the
   provider's remote models alongside your configured ones, already in the reply that opens or
   resumes a session or switches provider. Fetching that list can add up to 10 seconds to those
-  replies; if the provider cannot be reached, the configured models remain. The list is fetched
-  once per provider, credentials and API wire; `/models` fetches it again and updates the picker.
+  replies. Sessions share the listing when their endpoint, credentials, API wire and request headers
+  match. Use `/models` to refresh the picker. If the refresh fails, your last listing stays available.
 - Prompt commands: `/model`, `/provider`, `/reason`, `/api`, `/yolo`, `/strict`, `/status`,
   `/name`, `/language`, `/set`, `/ps`, `/mcp` (status or `tools`), `/skills`, `/config`, `/catalog`
   (status), `/models` (remote discovery), and `/compact` (compacts at the next turn).

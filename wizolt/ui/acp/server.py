@@ -14,6 +14,7 @@ import asyncio
 import base64
 import contextlib
 import hashlib
+import json
 import os
 import tempfile
 from collections.abc import Callable
@@ -26,6 +27,7 @@ from wizolt.agent.lifecycle import close_agent_resources, create_session, load_s
 from wizolt.base import ConfigError, WizoltError, __version__, run_blocking
 from wizolt.config import PROVIDER_API_CHOICES, Config, ConfigFile, RuntimeSettings
 from wizolt.image import IMAGE_MARKER, MAX_IMAGE_BYTES, ImageRef, UserInput
+from wizolt.model import ModelClient
 from wizolt.model.discovery import discover_models
 from wizolt.providers.sync import CatalogRuntime
 from wizolt.session import SessionBusyError, SessionSnapshotStore
@@ -274,8 +276,7 @@ class AcpServer:
             if replay:
                 entry.bridge.replay_history()
             # The first configOptions must already offer the provider's discovered models, so a
-            # client can pick one before its first prompt. Discovery is bounded (<=10s inside
-            # discover_models) and falls back to the configured list on failure.
+            # client can pick one before its first prompt. Discovery is bounded (up to 10 seconds) and falls back to the configured list on failure.
             await self._refresh_models(session)
             self._announce_commands(session.uid)
             result = {"modes": self._modes_state(session), "configOptions": self._config_options(session)}
@@ -447,7 +448,7 @@ class AcpServer:
 
     def _config_options(self, session: Session) -> list[dict]:
         provider = session.config.provider
-        discovered = self._discovered_models.get(self._models_key(provider), ())
+        discovered = self._discovered_models.get(self._models_key(session), ())
         models = [m for m in dict.fromkeys([*provider.available_models, *discovered, provider.model]) if m]
         return [
             self._select("model", "Model", provider.model, models, "model"),
@@ -457,37 +458,44 @@ class AcpServer:
         ]
 
     @staticmethod
-    def _models_key(provider: ProviderConfig) -> str:
+    def _models_key(session: Session) -> str:
         # The /models listing depends on the endpoint, the credentials, the wire and the entry's
         # own headers. Hash the identity so the cache never holds a printable copy of the key.
-        identity = "\x00".join([provider.url, provider.key, provider.api, *(f"{name}: {value}" for name, value in sorted(provider.headers.items()))])
+        provider = session.config.provider
+        resolved = session.policy.resolve(provider)
+        headers = ModelClient.request_headers(provider, resolved.headers, session.uid)
+        identity = json.dumps([resolved.base_url, provider.key, provider.api, headers], sort_keys=True)
         return hashlib.sha256(identity.encode()).hexdigest()
 
-    async def _refresh_models(self, session: Session, *, force: bool = False) -> tuple[str, ...]:
+    async def _refresh_models(self, session: Session, *, force: bool = False) -> tuple[str, ...] | None:
         """Cache the provider's discovered models for the option list. Best-effort: a failure
         caches nothing, so the configured models remain and a later provider switch retries;
         ``force`` refetches but keeps the last good entry on failure. Concurrent callers share
         one in-flight listing per provider identity."""
         provider = session.config.provider
-        key = self._models_key(provider)
+        key = self._models_key(session)
         if not force and key in self._discovered_models:
             return self._discovered_models[key]
         lookup = self._model_lookups.get(key)
         if lookup is None:
             # A snapshot: the entry stays mutable while the listing is in flight, and the
             # cache key must keep describing the identity the request actually used.
-            lookup = asyncio.create_task(self._lookup_models(session, replace(provider), key))
+            lookup = asyncio.create_task(self._lookup_models(session, replace(provider, headers=dict(provider.headers)), key))
             self._model_lookups[key] = lookup
             lookup.add_done_callback(lambda _task: self._model_lookups.pop(key, None))
         # A cancelled waiter (session close) must not cancel the shared listing.
         return await asyncio.shield(lookup)
 
-    async def _lookup_models(self, session: Session, provider: ProviderConfig, key: str) -> tuple[str, ...]:
-        discovered = await discover_models(session.policy, session.uid, provider)
+    async def _lookup_models(self, session: Session, provider: ProviderConfig, key: str) -> tuple[str, ...] | None:
+        try:
+            async with asyncio.timeout(min(provider.timeout, 10)):
+                discovered = await discover_models(session.policy, session.uid, provider)
+        except TimeoutError:
+            return None
         # Store under the identity the listing was fetched for, even if the originating
         # session already switched away: other waiters may still need it, and the option
         # list reads by the current identity, so it can never surface under another provider.
-        if discovered:
+        if discovered is not None:
             self._discovered_models[key] = discovered
         return discovered
 
@@ -695,12 +703,14 @@ class AcpServer:
             elif name == "models":
                 # A deliberate refresh: refetch and show the same list the picker offers. A
                 # failed refresh keeps the last good listing in the picker.
+                key = self._models_key(session)
                 discovered = await self._refresh_models(session, force=True)
-                cached = self._discovered_models.get(self._models_key(session.config.provider), ())
-                if discovered:
-                    result = "Discovered models:\n" + "\n".join(discovered)
+                if key != self._models_key(session):
+                    result = "Provider changed during refresh."
+                elif discovered is not None:
+                    result = "Discovered models:\n" + "\n".join(discovered) if discovered else "The provider returned no models."
                     self._announce_config(session)
-                elif cached:
+                elif cached := self._discovered_models.get(key):
                     result = "Refresh failed; keeping the last listing:\n" + "\n".join(cached)
                 else:
                     result = "No remote models discovered (check the provider url/key)"

@@ -187,8 +187,7 @@ async def test_delta_omits_unchanged_turn_diffs_without_serializing_payload(tmp_
     assert "turn_diffs_replace" not in lines[1]
 
 async def test_checkpoint_encodes_only_new_records(tmp_path, monkeypatch):
-    """Cached records are never re-encoded; a newly appended record is, and the delta carries
-    only that one. The encoder is patched before the first save: it is part of the memo key."""
+    """An append delta encodes and writes only the new record."""
     s = session_with_data_dir(tmp_path)
     encoded = []
     original = SessionSnapshotCodec.tool_record

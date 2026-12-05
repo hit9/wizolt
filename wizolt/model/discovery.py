@@ -1,7 +1,7 @@
 """Optional remote model discovery: the provider's ``/models`` listing, terminal-free.
 
 Shared by the terminal `/model` picker and the ACP `/models` command. Best-effort: any failure
-returns an empty tuple, since discovery is a convenience over the configured model list.
+returns None. A successful empty listing can therefore clear previously discovered models.
 """
 
 from __future__ import annotations
@@ -13,9 +13,9 @@ if TYPE_CHECKING:
     from wizolt.providers.compat import ProviderPolicy
 
 
-async def discover_models(policy: ProviderPolicy, uid: str, provider: ProviderConfig) -> tuple[str, ...]:
+async def discover_models(policy: ProviderPolicy, uid: str, provider: ProviderConfig) -> tuple[str, ...] | None:
     if not provider.url or not provider.key:
-        return ()
+        return None
     try:
         from wizolt.model import ModelClient
 
@@ -46,11 +46,13 @@ async def discover_models(policy: ProviderPolicy, uid: str, provider: ProviderCo
             finally:
                 await client.close()
     except Exception:  # noqa: BLE001 - remote model discovery is optional and provider SDKs expose varied failures.
-        return ()
-    items = page.get("data", page) if isinstance(page, dict) else getattr(page, "data", page)
+        return None
+    items = page.get("data") if isinstance(page, dict) else getattr(page, "data", page)
+    if not isinstance(items, list):
+        return None
     names = []
-    for item in items or []:
+    for item in items:
         name = item.get("id") if isinstance(item, dict) else getattr(item, "id", None)
         if isinstance(name, str) and name:
             names.append(name)
-    return tuple(sorted(dict.fromkeys(names)))
+    return tuple(sorted(set(names))) if names or not items else None

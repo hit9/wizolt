@@ -13,10 +13,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Sequence
 from copy import deepcopy
-from dataclasses import asdict, fields
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from dataclasses import asdict, fields, replace
+from typing import TYPE_CHECKING, ClassVar, cast
 
 from wizolt.base import SESSION_EVENT_KEY, Json, ModelUsage, Text, oneline, split_lines
 from wizolt.image import ImageInputs
@@ -49,9 +49,8 @@ class SessionSnapshotCodec:
 
     Large repeated text — message text evicted by compaction, tool output retained under a key — is
     stored once per unique content and referenced by hash, so a re-serialized window stays small.
-    Tool records and errors are immutable once stored: their encodings and digests are memoized per
-    object on the session, and a checkpoint combines the per-item digests instead of re-serializing
-    retained output it already encoded.
+    Checkpoints hash mutable tool arguments alongside a cached digest of each record's frozen
+    fields, so detecting a change never requires re-encoding previously retained output.
 
     Legacy system-role resume markers are filtered during migration. New lifecycle events are
     append-only user messages: durable model context with protocol-neutral metadata hidden from UI.
@@ -69,8 +68,6 @@ class SessionSnapshotCodec:
         messages = cls.snapshot_messages(session)
         transcript_messages = cls.snapshot_transcript_messages(session)
         active_transcript_messages = cls.active_transcript_messages(session)
-        records, record_digests = cls._cached_tool_records(session)
-        errors, error_digests = cls._cached_tool_errors(session)
         cls._prune_record_cache(session)
         receipts = {receipt.id: cls.digest(cls.operation_receipt(receipt)) for receipt in session.operation_receipts}
         turn_diff_keys = [diff.key for diff in session.turn_diffs]
@@ -82,8 +79,8 @@ class SessionSnapshotCodec:
             "transcript_messages_len": len(transcript_messages), "transcript_messages_tail_digest": cls.tail_digest(transcript_messages),
             "active_transcript_messages_digest": cls.digest(active_transcript_messages),
             "pending_user_inputs_digest": cls.digest([item.to_json() for item in session.pending_user_inputs]),
-            "tool_records_len": len(records), "tool_records_digest": cls.digest(record_digests),
-            "tool_errors_len": len(errors), "tool_errors_digest": cls.digest(error_digests),
+            "tool_records_len": len(session.tool_records), "tool_records_digest": cls._record_digest(session, session.tool_records),
+            "tool_errors_len": len(session.tool_errors), "tool_errors_digest": cls._record_digest(session, session.tool_errors),
             "operation_receipts_digests": receipts,
             "recent_commands_len": len(session.recent_commands), "recent_commands_digest": cls.digest(session.recent_commands),
             "turn_diffs_len": len(turn_diff_keys), "turn_diffs_keys_digest": cls.digest(turn_diff_keys),
@@ -113,42 +110,29 @@ class SessionSnapshotCodec:
         return ref
 
     @staticmethod
-    def tool_record(record: ToolResultRecord) -> Json:
-        return asdict(record)
+    def active_skills(value: object) -> dict[str, str | None]:
+        if isinstance(value, list):
+            return {name: None for name in value if isinstance(name, str)}
+        if isinstance(value, dict):
+            return {name: directory for name, directory in value.items() if isinstance(name, str) and isinstance(directory, str)}
+        return {}
 
     @staticmethod
-    def tool_error(error: ToolErrorRecord) -> Json:
-        return asdict(error)
+    def tool_record(record: ToolResultRecord | ToolErrorRecord) -> Json:
+        return asdict(record)
 
     @classmethod
-    def _cached_encoding(cls, session: Session, record: object, encode: Callable[[Any], Json]) -> tuple[Json, str]:
-        """One record's encoded dict and its digest, memoized by object identity.
-
-        Tool records and errors are immutable once stored -- their lists only append, rebind or
-        prune -- so the encoding is computed once per record instead of once per checkpoint. The
-        entry keeps the record itself, so an id cannot be reused while cached, and `marker` drops
-        entries whose record left the session. The encoded dict is shared across saves: treat it
-        as read-only.
-        """
-        cache = session._record_cache
-        key = (id(record), encode)
-        hit = cache.get(key)
-        if hit is not None and hit[0] is record:
-            return hit[1], hit[2]
-        encoded = encode(record)
-        digest = cls.digest(encoded)
-        cache[key] = (record, encoded, digest)
-        return encoded, digest
-
-    @classmethod
-    def _cached_tool_records(cls, session: Session) -> tuple[list[Json], list[str]]:
-        pairs = [cls._cached_encoding(session, record, cls.tool_record) for record in session.tool_records]
-        return [encoded for encoded, _ in pairs], [digest for _, digest in pairs]
-
-    @classmethod
-    def _cached_tool_errors(cls, session: Session) -> tuple[list[Json], list[str]]:
-        pairs = [cls._cached_encoding(session, error, cls.tool_error) for error in session.tool_errors]
-        return [encoded for encoded, _ in pairs], [digest for _, digest in pairs]
+    def _record_digest(cls, session: Session, records: Sequence[ToolResultRecord | ToolErrorRecord]) -> str:
+        parts = []
+        for record in records:
+            # Only args can change in place. Hash them with the sequence each time. Holding
+            # the record alongside its digest prevents id reuse while the entry is cached.
+            key = id(record)
+            hit = session._record_cache.get(key)
+            if hit is None:
+                hit = session._record_cache[key] = (record, cls.digest(asdict(replace(record, args=[]))))
+            parts.append((hit[1], record.args))
+        return cls.digest(parts)
 
     @classmethod
     def _prune_record_cache(cls, session: Session) -> None:
@@ -156,7 +140,7 @@ class SessionSnapshotCodec:
         live = {id(record) for record in session.tool_records} | {id(error) for error in session.tool_errors}
         cache = session._record_cache
         for key in list(cache):
-            if key[0] not in live:
+            if key not in live:
                 del cache[key]
 
     @staticmethod
@@ -402,8 +386,6 @@ class SessionSnapshotCodec:
 
     @classmethod
     def snapshot(cls, session: Session, blobs: dict[str, str]) -> Json:
-        records, _ = cls._cached_tool_records(session)
-        errors, _ = cls._cached_tool_errors(session)
         # fmt: off
         return {
             "uid": session.uid, "cwd": session.cwd, "created_at": session.created_at,
@@ -417,7 +399,7 @@ class SessionSnapshotCodec:
             "state": cls.state(session.state), "usage": cls.usage(session.usage), "tool_counter": session.tool_counter,
             "source_view_counter": session.source_view_counter,
             "compaction_usage": cls.usage(session.compaction_usage),
-            "tool_records": records, "tool_errors": errors,
+            "tool_records": [cls.tool_record(record) for record in session.tool_records], "tool_errors": [cls.tool_record(error) for error in session.tool_errors],
             "operation_receipts": [cls.operation_receipt(receipt) for receipt in session.operation_receipts],
             "recent_commands": list(session.recent_commands),
             "turn_diffs": [cls.turn_diff(diff) for diff in session.turn_diffs],
@@ -425,7 +407,7 @@ class SessionSnapshotCodec:
             "history": [cls.history_segment(segment, blobs) for segment in session.history],
             "source_views": [cls.source_view(view, blobs) for view in cls.ordered_views(session.source_views)],
             "provider_overrides": dict(session.provider_overrides),
-            "active_skills": list(session.active_skills),
+            "active_skills": dict(session.active_skills),
         }
         # fmt: on
 
@@ -455,28 +437,15 @@ class SessionSnapshotCodec:
         pending_user_inputs = [item.to_json() for item in session.pending_user_inputs]
         if current["pending_user_inputs_digest"] != saved.get("pending_user_inputs_digest", cls.digest([])):
             delta["pending_user_inputs"] = pending_user_inputs
-        records, record_digests = cls._cached_tool_records(session)
-        cls.add_sequence_delta(
-            delta,
-            "tool_records",
-            records,
-            saved,
-            "tool_records_len",
-            "tool_records_digest",
-            current["tool_records_digest"],
-            item_digests=record_digests,
-        )
-        errors, error_digests = cls._cached_tool_errors(session)
-        cls.add_sequence_delta(
-            delta,
-            "tool_errors",
-            errors,
-            saved,
-            "tool_errors_len",
-            "tool_errors_digest",
-            current["tool_errors_digest"],
-            item_digests=error_digests,
-        )
+        for key, records in (("tool_records", session.tool_records), ("tool_errors", session.tool_errors)):
+            previous = saved.get(key + "_digest")
+            if current[key + "_digest"] == previous:
+                continue
+            length = saved.get(key + "_len", 0)
+            if len(records) > length and cls._record_digest(session, records[:length]) == previous:
+                delta[key] = [cls.tool_record(record) for record in records[length:]]
+            else:
+                delta[key + "_replace"] = [cls.tool_record(record) for record in records]
         # Receipts change state in place (started, completed, delivered): write only those that
         # changed since the last checkpoint, never the whole bounded list again.
         saved_receipts = saved.get("operation_receipts_digests", {})
@@ -493,19 +462,14 @@ class SessionSnapshotCodec:
         cls.add_source_views_delta(delta, session.source_views, saved, blobs)
         if current["provider_overrides_digest"] != saved.get("provider_overrides_digest", cls.digest({})):
             delta["provider_overrides"] = dict(session.provider_overrides)
-        if current["active_skills_digest"] != saved.get("active_skills_digest", cls.digest([])):
-            delta["active_skills"] = list(session.active_skills)
+        if current["active_skills_digest"] != saved.get("active_skills_digest", cls.digest({})):
+            delta["active_skills"] = dict(session.active_skills)
         return delta
 
     @classmethod
-    def add_sequence_delta(
-        cls, delta: Json, key: str, current: list[Json], saved: Json, len_key: str, digest_key: str, digest: str, *, item_digests: list[str] | None = None
-    ) -> None:
+    def add_sequence_delta(cls, delta: Json, key: str, current: list[Json], saved: Json, len_key: str, digest_key: str, digest: str) -> None:
         last_len = saved.get(len_key, 0)
-        # Cached sequences combine per-item digests, so the prefix check hashes those digests
-        # instead of re-serializing the saved items.
-        prefix = item_digests[:last_len] if item_digests is not None else current[:last_len]
-        prefix_digest = digest if len(current) <= last_len else cls.digest(prefix)
+        prefix_digest = digest if len(current) <= last_len else cls.digest(current[:last_len])
         if prefix_digest == saved.get(digest_key):
             if len(current) > last_len:
                 delta[key] = current[last_len:]

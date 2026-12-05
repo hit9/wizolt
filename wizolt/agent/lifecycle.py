@@ -96,6 +96,7 @@ def load_session(
         # path (`create_session`) uses instead.
         if session.skills is not None:
             session.skills.reload()
+            session.skills.bind_legacy_activations(session.active_skills)
         return session
     except BaseException:
         # A reservation is consumed even if discovery/bootstrap fails, but an explicitly

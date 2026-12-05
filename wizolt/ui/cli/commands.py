@@ -691,7 +691,7 @@ async def model(loop: ModelSettingsHost, args: str) -> str:
 
 
 async def remote_models(loop: ModelSettingsHost, provider: ProviderConfig) -> tuple[str, ...]:
-    return await discover_models(loop.session.policy, loop.session.uid, provider)
+    return await discover_models(loop.session.policy, loop.session.uid, provider) or ()
 
 
 async def set_model(loop: ModelSettingsHost, model: str, *, back_to_model: bool = False) -> str | object:

@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-12-05T05:31:59.763679+00:00",
+  "label": "post-v083-review-before",
+  "revision": "0a11f81c",
+  "environment": {
+    "system": "Linux",
+    "release": "6.8.0-111-generic",
+    "machine": "aarch64",
+    "python": "3.14.7",
+    "implementation": "CPython",
+    "cpu_count": 8
+  },
+  "workload": {
+    "records": 400,
+    "record_output_bytes": 24560,
+    "messages": 109,
+    "samples": 9
+  },
+  "source": {
+    "sha256": "abda24f95b4b9788f95bbc40f45ebbb1e8e2082fdf13cd18d58a9396dbf283e8"
+  },
+  "results": {
+    "checkpoint.marker_ms": {
+      "median_ms": 1.572,
+      "samples_ms": [
+        1.572,
+        1.678,
+        1.786,
+        1.497,
+        1.459,
+        1.656,
+        1.64,
+        1.559,
+        1.511
+      ]
+    },
+    "checkpoint.delta_empty_ms": {
+      "median_ms": 1.597,
+      "samples_ms": [
+        1.644,
+        1.742,
+        1.721,
+        1.616,
+        1.579,
+        1.569,
+        1.597,
+        1.574,
+        1.568
+      ]
+    },
+    "checkpoint.incremental_save_ms": {
+      "median_ms": 3.117,
+      "samples_ms": [
+        2.986,
+        3.021,
+        3.085,
+        3.184,
+        3.242,
+        3.113,
+        3.117,
+        3.151,
+        3.206
+      ]
+    }
+  }
+}

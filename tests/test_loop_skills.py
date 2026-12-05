@@ -622,3 +622,24 @@ def test_session_from_config_file_theme_param(tmp_path):
 
     s3 = create_session(path=str(cfg), theme="")
     assert s3.settings.theme == "light"
+
+
+def test_open_status_preserves_inflight_request_estimate(tmp_path, monkeypatch):
+    loop = status_loop(tmp_path)
+    monkeypatch.setattr(Agent, "turn_active", property(lambda self: True))
+    loop.session.state.context_tokens = 12345
+    view = StatusView(loop, StatusReport.of(loop).snapshot)
+    view.fragments()
+    assert loop.session.state.context_tokens == 12345
+
+
+def test_open_status_tracks_skill_discovery(tmp_path, monkeypatch):
+    loop = status_loop(tmp_path)
+    view = StatusView(loop, StatusReport.of(loop).snapshot)
+    monkeypatch.setattr(view, "size", lambda: (100, 60))
+    view.handle_key("3", "3")
+    before = len(loop.session.skills.skills)
+    assert value("".join(text for _, text in view.fragments()), "skills") == str(before)
+    _write_skill(tmp_path, "new-guide", "New guide", "Instructions.")
+    loop.session.skills.reload()
+    assert value("".join(text for _, text in view.fragments()), "skills") == str(before + 1)

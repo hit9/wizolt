@@ -9,6 +9,18 @@ document any retained cost. Update `baselines/` and this README's reference befo
 never accept a regression merely by replacing the baseline. If the environment or workload changed,
 remeasure the previous reference revision too so the comparison remains meaningful.
 
+## Mutable tool arguments in checkpoints
+
+The checkpoint probe ran against `0a11f81c` and the fix on `agent/fix/post-v083-review` using the same Linux ARM64 machine and CPython 3.14.7 environment. It holds 400 tool records with about 24 KB of output each and a 512 KB conversation. Each figure is the median of nine samples. [Before](results/linux-arm64-py314-post-v083-review-before.json) · [After](results/linux-arm64-py314-post-v083-review-after.json)
+
+| Checkpoint operation | Before (ms) | After (ms) |
+| --- | ---: | ---: |
+| Marker | 1.572 | 1.614 |
+| Empty delta | 1.597 | 1.602 |
+| Incremental save | 3.117 | 3.668 |
+
+The incremental save appends at the retention limit, evicts the oldest record and encodes the replacement list. Including live arguments in the digest and returning detached records added 0.55 ms in this workload.
+
 ## Snapshot record-cache branch review
 
 `agent/perf/snapshot-record-cache` against `616e47b8`, measured with the standalone

@@ -224,7 +224,7 @@ async def test_record_cache_preserves_sequence_changes(tmp_path, mutation):
 
 
 def test_tool_records_are_frozen():
-    """The encoding memo trusts object identity; frozen records make that invariant enforceable."""
+    """The cached fields cannot be rebound after their first checkpoint."""
     from dataclasses import FrozenInstanceError
 
     from wizolt.session import ToolErrorRecord, ToolResultRecord
@@ -262,4 +262,19 @@ async def test_record_cache_follows_real_eviction_paths(tmp_path):
     restored, _, _ = SessionSnapshotStore.read_merged(log_path(s))
     assert [r["key"] for r in restored["tool_records"]] == [r.key for r in s.tool_records]
     assert [e["key"] for e in restored["tool_errors"]] == [e.key for e in s.tool_errors]
+    s.close()
+
+
+async def test_checkpoint_tracks_nested_argument_changes(tmp_path):
+    s = session_with_data_dir(tmp_path)
+    args = [{"options": [1]}]
+    key = s.store_tool_result("Read", args, "output")
+    s.record_tool_error(key, "Read", args, "detail")
+    await s.save_snapshot()
+    for record in (s.tool_records[0], s.tool_errors[0]):
+        record.args[0]["options"][0] = True
+    await s.save_snapshot()
+    restored, _, _ = SessionSnapshotStore.read_merged(log_path(s))
+    for field in ("tool_records", "tool_errors"):
+        assert restored[field][0]["args"][0]["options"][0] is True
     s.close()

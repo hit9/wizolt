@@ -517,7 +517,8 @@ class StatusReport(WidthDependent):
         # Rebuild the estimate after resume; context_fill prefers the last actual request. This
         # write belongs to opening a report, not to collecting one: the live view recollects from
         # the render path, which must not rewrite the calibration anchor mid-request.
-        loop.agent.context.update_current_tokens(loop.session.system_prompt)
+        if not loop.agent.turn_active:
+            loop.agent.context.update_current_tokens(loop.session.system_prompt)
         return cls(StatusSnapshot.collect(loop), full)
 
     def fragments(self, width: int) -> StyleAndTextTuples:
@@ -569,16 +570,19 @@ class StatusView:
             session.usage.last_prompt_tokens,
             session.compaction_usage.calls,
             session.context_epoch,
+            session.state.context_tokens,
             session.state.last_turn_status,
             (counts.total, counts.running, counts.waiting) if counts is not None else None,
             tuple(job.status for job in session.jobs.values()),
             len(session.messages),
             session.state.turn_messages,
             len(session.tool_results),
+            len(session.skills.skills) if session.skills else 0,
+            len(session.shell_hooks.active(session)) if session.shell_hooks else 0,
             sum(mcp.connected(config.name) for config in mcp.parse_configs()) if mcp else 0,
             (update.latest, update.checking, update.error),
             session.state.goal,
-            tuple(session.state.plan),
+            tuple((step.status, step.text) for step in session.state.plan_items(session.state.plan)),
             tuple(session.state.known),
             session.state.check,
         )

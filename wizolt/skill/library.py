@@ -93,14 +93,24 @@ class SkillLibrary:
         resolved = {key.lower(): key for key in self.skills}.get(name.lower())
         return self.skills.get(resolved) if resolved else None
 
-    def active(self, names: list[str]) -> list[Skill]:
-        """The loaded skills among `names` (a session's active_skills). A name whose skill has
-        since left the disk, or lost trust, has nothing left to enforce."""
-        return [skill for name in names if (skill := self.get(name)) is not None]
+    def bind_legacy_activations(self, loaded: dict[str, str | None]) -> None:
+        """Old snapshots recorded only names. Bind an unambiguous installed copy once."""
+        for name, directory in list(loaded.items()):
+            if directory is None:
+                skill = self.skills.get(name)
+                if skill is not None and not skill.overrides and name not in self.untrusted:
+                    loaded[name] = skill.dir
+                else:
+                    del loaded[name]
 
-    def approves(self, names: list[str], call: ToolCall) -> bool:
+    def active(self, loaded: dict[str, str | None]) -> list[Skill]:
+        """The loaded skills among `loaded` (a session's active_skills). A name whose skill has
+        since left the disk, or lost trust, has nothing left to enforce."""
+        return [skill for name, directory in loaded.items() if (skill := self.skills.get(name)) is not None and skill.dir == directory]
+
+    def approves(self, loaded: dict[str, str | None], call: ToolCall) -> bool:
         """Whether an active skill's `allowed-tools` covers the call, so it needs no prompt."""
-        return any(rule.permits(call) for skill in self.active(names) for rule in skill.allowed_tools)
+        return any(rule.permits(call) for skill in self.active(loaded) for rule in skill.allowed_tools)
 
     def model_visible(self) -> list[Skill]:
         """The skills the model may load, i.e. everything but `disable-model-invocation` ones."""

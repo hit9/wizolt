@@ -156,7 +156,7 @@ def _provider_names(command: str, config_path: str | None, name: str | None, jso
         if name not in config.providers:
             raise WizoltError(f"Unknown provider: {name}")
         provider = config.providers[name]
-        remote = asyncio.run(discover_models(policy, uuid.uuid4().hex, provider))
+        remote = asyncio.run(discover_models(policy, uuid.uuid4().hex, provider)) or ()
         names = dict.fromkeys((provider.model, *provider.available_models, *remote))
         return _print_names(command, tuple(model for model in names if model), json_mode)
     except (WizoltError, CatalogError, OSError) as error:
