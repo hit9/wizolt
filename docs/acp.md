@@ -35,9 +35,9 @@ To connect an ACP client, configure it to launch the following command over stdi
 sbx exec -i --no-progress wizolt-agent wizolt acp
 ```
 
-The kit installs the released Wizolt wheel and the dependency versions pinned in
-`kits/wizolt/requirements.txt`. Configure your provider and its access inside
-the sandbox before sending the first prompt.
+The kit installs Wizolt from a pinned release commit using that commit’s
+`uv.lock`. Configure your provider and its access inside the sandbox before
+sending the first prompt.
 
 ## What this release does
 

@@ -1,11 +1,14 @@
 FROM docker.io/sbx/shell-docker-image@sha256:34ec565446e727b4fbded6502a25e2cdce3dd55f13b9be8a5267f174be5c3de6
 
 USER root
-COPY requirements.txt /tmp/wizolt-requirements.txt
-RUN uv venv --python /usr/bin/python3 /opt/wizolt \
-    && uv --no-cache pip install --python /opt/wizolt/bin/python \
-        --require-hashes --only-binary :all: -r /tmp/wizolt-requirements.txt \
-    && ln -s /opt/wizolt/bin/wizolt /usr/local/bin/wizolt
+ARG WIZOLT_REVISION=30472297e774c756b5d89acf1014cd472f7530d0
+RUN git init -q /tmp/wizolt-src \
+    && git -C /tmp/wizolt-src fetch --depth=1 https://github.com/hit9/wizolt.git "$WIZOLT_REVISION" \
+    && git -C /tmp/wizolt-src checkout -q --detach "$WIZOLT_REVISION" \
+    && UV_PROJECT_ENVIRONMENT=/opt/wizolt uv --no-cache sync --project /tmp/wizolt-src \
+        --locked --no-default-groups --no-editable --python /usr/bin/python3 \
+    && ln -s /opt/wizolt/bin/wizolt /usr/local/bin/wizolt \
+    && rm -rf /tmp/wizolt-src
 
 USER agent
 WORKDIR /home/agent/workspace
