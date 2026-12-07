@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added a Docker Sandbox workload kit for running Wizolt in a terminal or through an ACP client.
+
 - Fixed an intermittent failure in the MCP batch-connect test when the status bar spinner wrapped between renders.
 
 ## 0.84.0 - 2026-12-05
