@@ -29,6 +29,8 @@ uv tool install wizolt
 wizolt --init-config
 ```
 
+To run Wizolt in an isolated environment, see [Docker Sandbox](docs/acp.md#docker-sandbox).
+
 Add your provider to `~/.wizolt/config.toml`:
 
 ```toml

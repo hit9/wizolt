@@ -1,0 +1,7 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: workload
+displayName: Wizolt
+description: Wizolt terminal and ACP agent
+capabilities:
+  - type: com.docker.sandbox/sbx@1

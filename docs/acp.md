@@ -19,6 +19,26 @@ wizolt reads the same `config.toml` and `secrets.toml` as the terminal, so your 
 keys and MCP servers are already there. Sign in once on the machine running wizolt; the
 editor never needs the keys.
 
+## Docker Sandbox
+
+From the repository root, create an isolated environment with the bundled
+[Docker Sandbox workload kit](https://docs.docker.com/ai/sandboxes/customize/author/):
+
+```sh
+sbx create --name wizolt-agent ./kits/wizolt
+sbx run --name wizolt-agent
+```
+
+To connect an ACP client, configure it to launch the following command over stdio:
+
+```sh
+sbx exec -i --no-progress wizolt-agent wizolt acp
+```
+
+The kit installs Wizolt from a pinned release commit using that commit’s
+`uv.lock`. Configure your provider and its access inside the sandbox before
+sending the first prompt.
+
 ## What this release does
 
 - One conversation per session, in the directory the editor opens.
