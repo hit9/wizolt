@@ -39,6 +39,12 @@ The kit installs Wizolt from a pinned release commit using that commit’s
 `uv.lock`. Configure your provider and its access inside the sandbox before
 sending the first prompt.
 
+The kit connects the default Wizolt profile to Docker’s MCP gateway at startup.
+To give the sandbox a registered server, run `sbx mcp load <server> --sandbox wizolt-agent`
+on the host. In an existing terminal session, run `/mcp connect mcp-gateway` to
+refresh the tool list. In ACP, open or resume a session to discover the changes.
+The gateway handles the upstream service credentials.
+
 ## What this release does
 
 - One conversation per session, in the directory the editor opens.

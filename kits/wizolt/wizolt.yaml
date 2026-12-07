@@ -5,3 +5,12 @@ displayName: Wizolt
 description: Wizolt terminal and ACP agent
 capabilities:
   - type: com.docker.sandbox/sbx@1
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      startup:
+        - command: /opt/wizolt/bin/python -I /opt/wizolt/register_gateway.py
+          description: Connect Wizolt to the sandbox MCP gateway
+          user: agent
+          env:
+            - MCP_GATEWAY_URL
+            - MCP_SENTINEL_TOKEN_NAME
