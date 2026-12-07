@@ -10,6 +10,8 @@ RUN git init -q /tmp/wizolt-src \
     && ln -s /opt/wizolt/bin/wizolt /usr/local/bin/wizolt \
     && rm -rf /tmp/wizolt-src
 
+COPY register_gateway.py /opt/wizolt/register_gateway.py
+
 USER agent
 WORKDIR /home/agent/workspace
 ENTRYPOINT ["wizolt"]

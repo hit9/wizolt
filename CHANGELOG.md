@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Added a Docker Sandbox workload kit for running Wizolt in a terminal or through an ACP client.
+- Added a Docker Sandbox workload kit for running Wizolt in a terminal or through an ACP client, with automatic connection to the sandbox MCP gateway.
 
 - Fixed an intermittent failure in the MCP batch-connect test when the status bar spinner wrapped between renders.
 
