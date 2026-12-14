@@ -9,6 +9,16 @@ document any retained cost. Update `baselines/` and this README's reference befo
 never accept a regression merely by replacing the baseline. If the environment or workload changed,
 remeasure the previous reference revision too so the comparison remains meaningful.
 
+## 0.84.1 release reference
+
+The [merged reference](baselines/linux-arm64-py314-0.84.1.json) measures `a7efd378`
+against [0.84.0](results/linux-arm64-py314-before-0.84.1.json) at `a3ad2eca` on
+Linux ARM64 with CPython 3.14.7. All 12 output digests matched over the nine-sample runs.
+The 8 MiB hook output probe took 14.31% longer in the full run. An
+[isolated repeat](results/linux-arm64-py314-0.84.1-hook-repeat.json) alternated the order
+of the two revisions over four batches of nine samples per revision. Median times were
+4.25 ms before and 4.31 ms after, a 1.4% difference.
+
 ## 0.84.0 release reference
 
 The [merged reference](baselines/linux-arm64-py314-0.84.0.json) measures `a3ad2eca`
