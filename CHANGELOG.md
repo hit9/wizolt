@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.84.1 - 2026-12-14
+
 - ACP clients without form support now get clarification questions in chat. Wizolt hides the Ask tool and keeps permission prompts available.
 
 - Added a Docker Sandbox workload kit for running Wizolt in a terminal or through an ACP client, with automatic connection to the sandbox MCP gateway.
