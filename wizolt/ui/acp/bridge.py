@@ -103,7 +103,7 @@ class AcpBridge:
     async def _question(self, specs: list[AskSpec]) -> list[str]:
         """Ask the editor's elicitation form; a decline or cancel is a dismissal, like the CLI."""
         if not self._elicitation:
-            return [DISMISSED] * len(specs)
+            raise ToolError("No interactive forms. Ask in your reply and wait for the next message.")
         properties: dict = {}
         for index, spec in enumerate(specs):
             field: dict = {"type": "string", "title": spec.question}

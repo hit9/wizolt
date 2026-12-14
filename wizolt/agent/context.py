@@ -480,6 +480,8 @@ class ContextManager:
             f"- arch: {info.arch}",
             f"- shell_timeout: {self.session.settings.shell_timeout}s",
         ]
+        if not self.session.ask_available:
+            rows.append("- No interactive forms. If clarification is necessary, ask in your reply and wait for the next message.")
         if info.agents_md_global_path:
             loaded = "yes" if self.session.settings.agents_md and info.agents_md_global_display else "no"
             rows.append(

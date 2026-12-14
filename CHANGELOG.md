@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- ACP clients without form support now get clarification questions in chat. Wizolt hides the Ask tool and keeps permission prompts available.
+
 - Added a Docker Sandbox workload kit for running Wizolt in a terminal or through an ACP client, with automatic connection to the sandbox MCP gateway.
 
 - Fixed an intermittent failure in the MCP batch-connect test when the status bar spinner wrapped between renders.

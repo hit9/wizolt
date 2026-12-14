@@ -10,6 +10,7 @@ import pytest
 
 from wizolt.base import ImageRouteNotice, ToolCall
 from wizolt.shellhooks import HookCommand, ShellHooks
+from wizolt.tools.base import Tool
 from wizolt.ui.acp.server import AcpServer
 from wizolt.ui.acp.transport import METHOD_NOT_FOUND, RpcError
 
@@ -890,6 +891,7 @@ async def test_elicitation_accept_answers_ask(tmp_path, monkeypatch):
     conn = FakeConnection(outcome={"action": "accept", "content": {"q0": "Refactor"}})
     server, sid = await make_server(tmp_path, monkeypatch, conn, elicitation=True)
     try:
+        assert "Ask" in {item["function"]["name"] for item in Tool.resolved_schemas(server._sessions[sid].session)}
         questions = [{"question": "Which?", "choices": ["Refactor", "Rewrite"]}]
         ask = ToolCall("ask-1", "Ask", [{"questions": questions}], payload={"questions": questions})
         server._sessions[sid].agent.model = FakeModel([([ask], ""), ([], "done")])
@@ -1476,11 +1478,12 @@ async def test_embedded_resource_cannot_invoke_a_command(tmp_path, monkeypatch):
         await server.close()
 
 
-async def test_url_only_elicitation_dismisses_ask(tmp_path, monkeypatch):
+@pytest.mark.parametrize("capabilities", [{}, {"elicitation": {"url": {}}}])
+async def test_without_forms_ask_is_hidden_and_stale_calls_do_not_prompt(tmp_path, monkeypatch, capabilities):
     conn = FakeConnection()
     server, _ = await make_server(tmp_path, monkeypatch, conn)
     try:
-        await server.handle_request("initialize", {"clientCapabilities": {"elicitation": {"url": {}}}})
+        await server.handle_request("initialize", {"clientCapabilities": capabilities})
         sid = (await server.handle_request("session/new", {"cwd": str(tmp_path)}))["sessionId"]
         questions = [{"question": "Which?"}]
         ask = ToolCall("ask", "Ask", [{"questions": questions}], payload={"questions": questions})
@@ -1488,7 +1491,8 @@ async def test_url_only_elicitation_dismisses_ask(tmp_path, monkeypatch):
         entry.agent.model = FakeModel([([ask], ""), ([], "done")])
         await server.handle_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "go"}]})
         assert not conn.requests
-        assert any("dismissed the question" in str(m.get("content")) for m in entry.session.messages)
+        assert "Ask" not in {item["function"]["name"] for item in Tool.resolved_schemas(entry.session)}
+        assert not any("dismissed the question" in str(m.get("content")) for m in entry.session.messages)
     finally:
         await server.close()
 

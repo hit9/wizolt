@@ -122,6 +122,7 @@ class Session:
     recent_commands: list[Json] = field(default_factory=list)
     pending_user_inputs: list[QueuedInput] = field(default_factory=list)
     quick_hints: tuple[str, ...] = field(default_factory=tuple)  # transient offered next-step inputs; never serialized, cleared each turn
+    ask_available: bool = True
     next_hints_available: bool = True  # transient frontend capability; false for the simple REPL, which has no chip UI
     # Durable intent: a crash after the tool result must not lose the promised compaction.
     context_compact_requested: bool = False

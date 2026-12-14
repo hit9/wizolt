@@ -102,6 +102,7 @@ class Tool:
 
         from wizolt.tools import (  # local import: the registry is built on top of every tool
             TOOL_REGISTRY,
+            AskTool,
             MCPTool,
             NextHintsTool,
             SkillTool,
@@ -120,6 +121,7 @@ class Tool:
             tool.session_schema(session, strict) if tool is SubagentTool else tool.schema(strict)
             for tool in TOOL_REGISTRY.values()
             if (not session.tool_names or tool.NAME in session.tool_names)
+            and (tool is not AskTool or session.ask_available)
             and (tool is not SkillTool or has_skills)
             and (tool is not MCPTool or has_mcp)
             and (tool is not SubagentTool or has_agents)

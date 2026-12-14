@@ -84,8 +84,8 @@ The gateway handles the upstream service credentials.
 
 - The terminal's picker-based commands (`/agents`, `/sessions`, `/theme`, …) and MCP
   connect/disconnect are not exposed; use the editor's selectors or the terminal for those.
-- An `Ask` question becomes a form you answer in the editor when the editor supports elicitation;
-  otherwise it is dismissed.
+- Editors that support form elicitation show `Ask` questions as forms. In other editors,
+  answer clarification questions by sending a normal reply. Tool approvals remain available.
 - MCP servers come from your wizolt config. Servers the editor passes in are ignored.
 
 ## Safety

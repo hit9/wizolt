@@ -251,6 +251,7 @@ class AcpServer:
 
     def _bridge(self, agent: Agent) -> AcpBridge:
         assert self._connection is not None
+        agent.session.ask_available = self._elicitation
         agent.session.next_hints_available = False
         return AcpBridge(self._connection, agent.session.uid, agent, elicitation=self._elicitation, notices=self._notices, compaction=self._compaction)
 
