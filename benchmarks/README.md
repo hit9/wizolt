@@ -9,6 +9,19 @@ document any retained cost. Update `baselines/` and this README's reference befo
 never accept a regression merely by replacing the baseline. If the environment or workload changed,
 remeasure the previous reference revision too so the comparison remains meaningful.
 
+## MCP CLI review
+
+The [merged run](results/linux-arm64-py314-mcp-cli.json) measured `cf0e9e92` against
+[0.84.1](baselines/linux-arm64-py314-0.84.1.json) at `a7efd378` with nine samples on
+Linux ARM64 and CPython 3.14.7. All 12 output digests matched. The two-width replay
+probe retained 703 more bytes.
+
+Seven timings rose by more than 10% against the historical run. An
+[isolated repeat](results/linux-arm64-py314-mcp-cli-repeat.json) alternated the two
+revisions over four batches of nine samples each. The pooled median changes ranged
+from −6.31% to +0.09%. Ten headless turns without hooks took 14.22 ms before and
+13.81 ms after. These probes cover the existing agent workloads and exclude MCP network I/O.
+
 ## 0.84.1 release reference
 
 The [merged reference](baselines/linux-arm64-py314-0.84.1.json) measures `a7efd378`
