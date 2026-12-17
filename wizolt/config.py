@@ -937,6 +937,7 @@ model = ""
         lease and fail explicitly on conflict. Updating individual keys preserves comments.
         """
         import tomlkit
+        from tomlkit.items import Comment, Table
 
         path = os.path.realpath(path)
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -948,9 +949,25 @@ model = ""
                 document = tomlkit.document()
             table = ConfigFile._table(document, section, path)
             if dict(table) != expected:
-                raise ConfigError("Plugin settings changed concurrently; retry the update")
+                raise ConfigError("Configuration changed concurrently; retry the update")
             for key in reset:
-                table.pop(key, None)
+                removed = table.pop(key, None)
+                # TOMLKit attaches the next section's standalone comments to the preceding
+                # table (or its last subtable). Keep them when that table is deleted.
+                while isinstance(removed, Table):
+                    tail = []
+                    body = reversed(removed.value.body)
+                    for name, item in body:
+                        if name is not None:
+                            removed = item
+                            break
+                        tail.append(item)
+                    else:
+                        removed = None
+                    if any(isinstance(item, Comment) for item in tail):
+                        parent = table if isinstance(table, Table) else document
+                        for item in reversed(tail):
+                            parent.add(item)
             for key, value in values.items():
                 table[key] = value
             ConfigFile.write_atomic(path, tomlkit.dumps(document))

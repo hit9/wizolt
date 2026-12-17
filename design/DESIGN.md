@@ -281,9 +281,10 @@ connect/reconnect/cancellation/close ownership. MCP is moving toward a sessionle
 (2.x) negotiates it, and wizolt uses only its client. Do not add roots, sampling, extension, or
 provider-specific machinery without a demonstrated use case.
 
-The SDK's OAuth provider leaves the browser and the redirect to the client: `mcp/oauth.py` opens
-the browser and serves a one-shot loopback callback, and only an interactive `/mcp connect` may do
-either. Tokens stay in the key layout fastmcp wrote (`mcp/tokens.py`), so earlier logins still
+Only an interactive `/mcp connect` or explicit `wizolt mcp login` may start OAuth authorization.
+For `--no-browser`, the CLI reads a hidden callback URL and `mcp/oauth.py` checks it against
+the registered redirect URI without opening a listener. Both paths use the SDK's state and
+issuer validation and PKCE exchange. Tokens stay in the key layout fastmcp wrote (`mcp/tokens.py`), so earlier logins still
 load; the absolute expiry beside each token is what lets a restarted session refresh instead of
 logging in again.
 

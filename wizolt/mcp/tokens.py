@@ -32,6 +32,10 @@ class MCPFileTokenStore:
         with self._locks_guard:
             self.lock = self._locks.setdefault(self.path, threading.Lock())
 
+    @classmethod
+    def for_data_dir(cls, directory: str) -> MCPFileTokenStore:
+        return cls(os.path.join(directory, "mcp-oauth", "tokens.json"))
+
     @contextlib.contextmanager
     def transaction(self):
         """Hold the store for one read-modify-write, against this process and every other.
@@ -219,6 +223,18 @@ class MCPServerTokens:
         self.server_url = server_url
         self.token_key = ("mcp-oauth-token", store.token_key(server_url, "/tokens"))
         self.expiry_key = ("mcp-oauth-token-expiry", store.token_key(server_url, "/token_expiry"))
+
+    async def status(self) -> str:
+        """Local credential state only. Never contact a server or start a refresh."""
+        if not os.path.exists(self.store.path):
+            return "logged_out"
+        value, expiry = await self.store.read_entries(self.token_key, self.expiry_key)
+        if not value or not value.get("access_token"):
+            return "logged_out"
+        expires_at = (expiry or {}).get("expires_at")
+        if isinstance(expires_at, int | float) and expires_at <= time.time():
+            return "refreshable" if value.get("refresh_token") else "expired"
+        return "logged_in"
 
     async def load_tokens(self) -> tuple[OAuthToken | None, float | None]:
         """Read one generation of credentials from the two legacy storage entries."""

@@ -9,6 +9,8 @@ ASGI transport, so no test opens a network port except the OAuth loopback callba
 import asyncio
 import base64
 import contextlib
+import io
+import json
 import os
 import secrets
 import sys
@@ -513,10 +515,11 @@ async def test_http_server_receives_the_configured_auth_headers(tmp_path, monkey
 
 @pytest.mark.parametrize(("status", "body", "shown"), [
     (401, b"nope", "HTTP 401 Unauthorized"),
+    (403, b"nope", "HTTP 403 Forbidden"),
     (502, b"<html>bad gateway</html>", "HTTP 502 Bad Gateway"),
     (400, b'{"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "tenant header missing"}}', "tenant header missing"),
 ])
-async def test_an_http_error_names_its_status_or_the_servers_own_message(tmp_path, monkeypatch, status, body, shown):
+async def test_an_http_error_names_its_status_or_the_servers_own_message(tmp_path, monkeypatch, capsys, status, body, shown):
     """The SDK reports a bare error status as "Server returned an error response"; a wrong token
     and an outage must not read the same. A JSON-RPC error in the body keeps its own message."""
     import mcp.shared._httpx_utils
@@ -540,8 +543,16 @@ async def test_an_http_error_names_its_status_or_the_servers_own_message(tmp_pat
     # is also a stale login that /mcp connect no longer recognizes.
     spelled = session(tmp_path, {"fixture": {"url": "http://LocalHost:80/mcp"}})
     assert await spelled.mcp.connect_server("fixture") == "MCP server error: fixture: " + shown
-    if status == 401:
-        assert spelled.mcp._oauth_reauthorization_required("fixture")
+    from wizolt.__main__ import main
+
+    path = tmp_path / "config.toml"
+    path.write_text(f'[mcp.fixture]\nurl = "{URL}"\n')
+    assert await asyncio.to_thread(main, ["mcp", "status", "--config", str(path), "--json"]) == 1
+    captured = capsys.readouterr()
+    assert shown not in captured.out + captured.err
+    (row,) = json.loads(captured.out)["servers"]
+    assert row["auth_status"] == "not_configured"
+    assert row["reason"] == ("authorization_required" if status in {401, 403} else "connection_failed")
 
 
 # ---------------------------------------------------------------------------
@@ -673,6 +684,12 @@ class Browser:
 
     def open(self, url: str) -> bool:
         self.opened.append(url)
+        callback = self.approve(url)
+        callback_url = urlsplit(callback)._replace(netloc="127.0.0.1:" + str(urlsplit(callback).port)).geturl()
+        httpx2.get(callback_url, timeout=5)
+        return True
+
+    def approve(self, url: str) -> str:
         query = {key: values[0] for key, values in parse_qs(urlsplit(url).query).items()}
         client = asyncio.run_coroutine_threadsafe(self.auth.get_client(query["client_id"]), self.loop).result(5)
         params = AuthorizationParams(
@@ -683,10 +700,7 @@ class Browser:
             redirect_uri_provided_explicitly=True,
             resource=query.get("resource"),
         )
-        callback = asyncio.run_coroutine_threadsafe(self.auth.authorize(client, params), self.loop).result(5)
-        callback_url = urlsplit(callback)._replace(netloc="127.0.0.1:" + str(urlsplit(callback).port)).geturl()
-        httpx2.get(callback_url, timeout=5)
-        return True
+        return asyncio.run_coroutine_threadsafe(self.auth.authorize(client, params), self.loop).result(5)
 
 
 def oauth_session(tmp_path, **options) -> Session:
@@ -931,3 +945,96 @@ async def test_a_call_during_a_login_is_refused_with_the_connect_hint(tmp_path, 
         proceed.set()
         assert await login == CONNECTED
         assert "echo: hi" in await s.mcp.call_tool("fixture", "echo", {"text": "hi"})
+
+
+@pytest.mark.parametrize("manual", [True, False], ids=["paste", "browser"])
+async def test_mcp_cli_login_reused_and_refreshed_by_another_session(tmp_path, monkeypatch, capsys, manual):
+    from wizolt.__main__ import main
+    from wizolt.config import ConfigFile
+
+    path = tmp_path / "custom.toml"
+    path.write_text(f'[paths]\ndata_dir = "{tmp_path}/data"\n[mcp.fixture]\nurl = "{URL}" # keep\n')
+    command = ["mcp", "--config", str(path)]
+    now = int(time.time())
+    monkeypatch.setattr(time, "time", lambda: now)
+    pasted = []
+    async with login_server(monkeypatch, "modern", MemoryAuthServer(access_ttl=5)) as (auth, browser):
+
+        class Paste(io.StringIO):
+            def readline(self, *args):
+                link = capsys.readouterr().out.splitlines()[-1]
+                pasted.append(browser.approve(link))
+                return pasted[-1] + "\n"
+
+        if manual:
+            monkeypatch.setattr(sys, "stdin", Paste())
+            monkeypatch.setattr(asyncio, "start_server", lambda *a, **kw: pytest.fail("unexpected listener"))
+        login = [*command, "login", "fixture"] + (["--no-browser"] if manual else [])
+        assert await asyncio.to_thread(main, login) == 0, capsys.readouterr()
+        assert len(pasted) == int(manual) and len(browser.opened) == int(not manual)
+        assert "# keep" in path.read_text()
+        config = Config.from_dict(ConfigFile.read_toml(str(path)))
+        assert config.mcp["fixture"]["auth"] == "oauth"
+        assert (tmp_path / "data/mcp-oauth/tokens.json").is_file()
+        captured = capsys.readouterr()
+        for secret in [*auth.access, *auth.refresh, *pasted]:
+            assert secret not in captured.out + captured.err + path.read_text()
+        now += 60
+        assert await asyncio.to_thread(main, [*command, "get", "fixture", "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["auth_status"] == "refreshable"
+        manager = MCPManager(Session(config=config))
+        assert await manager.connect_server("fixture") == CONNECTED
+        await manager.close()
+        assert auth.refreshes == 1
+        assert await asyncio.to_thread(main, [*command, "status", "fixture", "--json"]) == 0
+        (row,) = json.loads(capsys.readouterr().out)["servers"]
+        assert row["status"] == "connected" and row["auth_status"] == "logged_in"
+        assert row["tools"] == 5 and row["resources"] == 2
+        assert await asyncio.to_thread(main, login) == 0
+        assert len(auth.clients) == 1
+        for _ in range(2):
+            assert await asyncio.to_thread(main, [*command, "logout", "fixture"]) == 0
+        assert await asyncio.to_thread(main, [*command, "status", "fixture"]) == 1
+        assert "logged_out" in capsys.readouterr().out
+        assert len(pasted) == int(manual) and len(browser.opened) == int(not manual)
+
+
+@pytest.mark.parametrize("failure", ["host", "port", "path", "state", "missing_state", "missing_code", "duplicate", "denied", "fragment", "empty"])
+async def test_pasted_oauth_callback_rejected_without_exchange_or_disclosure(tmp_path, monkeypatch, capsys, caplog, failure):
+    from wizolt.__main__ import main
+
+    path = tmp_path / "config.toml"
+    original = f'[mcp.fixture]\nurl = "{URL}"\n'
+    path.write_text(original)
+    pasted = []
+    async with login_server(monkeypatch, "modern") as (auth, browser):
+
+        class Paste(io.StringIO):
+            def readline(self, *args):
+                link = capsys.readouterr().out.splitlines()[-1]
+                callback = browser.approve(link)
+                target = urlsplit(callback)
+                pasted.append(
+                    {
+                        "host": callback.replace("localhost", "localhost.example"),
+                        "port": callback.replace(f":{target.port}", ":1234"),
+                        "path": callback.replace("/callback", "/other"),
+                        "state": callback.replace("state=", "state=wrong"),
+                        "missing_state": callback.replace("state=", "unknown="),
+                        "missing_code": callback.replace("code=", "other="),
+                        "duplicate": callback + "&code=leaked-secret",
+                        "denied": callback + "&error=access_denied&error_description=leaked-secret",
+                        "fragment": callback + "#leaked-secret",
+                        "empty": "",
+                    }[failure]
+                )
+                return pasted[-1]
+
+        monkeypatch.setattr(sys, "stdin", Paste())
+        assert await asyncio.to_thread(main, ["mcp", "login", "fixture", "--no-browser", "--config", str(path)]) == 1
+        assert len(pasted) == 1 and len(auth.codes) == 1 and not auth.access and not browser.opened
+        assert path.read_text() == original
+        captured = capsys.readouterr()
+        output = captured.out + captured.err + caplog.text
+        assert "failed" in output and "leaked-secret" not in output
+        assert next(iter(auth.codes)) not in output

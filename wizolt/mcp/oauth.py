@@ -7,11 +7,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import secrets
 import socket
 import sys
 import threading
 import webbrowser
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from urllib.parse import parse_qs, urlsplit
 
 import anyio
@@ -127,7 +128,7 @@ class SingleMethodTokenAuth(OAuthContext):
 class WizoltOAuth(OAuthClientProvider):
     """The SDK provider bound to one server, its stored credentials, and wizolt's login policy.
 
-    Only an interactive `/mcp connect` may start a browser login. Every other operation refreshes
+    Only an interactive connect or explicit login may start authorization. Every other operation refreshes
     or fails with the message that tells the user to run it, so a background discovery never opens
     a browser nobody asked for.
 
@@ -147,6 +148,7 @@ class WizoltOAuth(OAuthClientProvider):
         notify: Callable[[str], None] | None,
         callback_timeout: float,
         refresh_gate: asyncio.Lock,
+        read_callback: Callable[[], Awaitable[str]] | None = None,
     ):
         self.server_name = server_name
         self.storage = storage
@@ -154,13 +156,18 @@ class WizoltOAuth(OAuthClientProvider):
         self.interactive = interactive
         self.notify = notify
         self.callback_timeout = callback_timeout
-        # Only an interactive login ever redirects, so only it reserves a port. The placeholder
-        # keeps registration metadata well-formed; nothing listens on it.
-        self.callback = LoopbackCallback() if interactive else None
-        redirect_uri = self.callback.redirect_uri if self.callback else "http://localhost/callback"
+        self.read_callback = read_callback
+        self.callback = LoopbackCallback() if interactive and read_callback is None else None
+        # A pasted redirect lands on the browser's machine. Pick a fresh loopback URI for
+        # registration without binding a socket on the machine running wizolt.
+        self.redirect_uri = "http://localhost/callback"
+        if self.callback:
+            self.redirect_uri = self.callback.redirect_uri
+        elif interactive:
+            self.redirect_uri = f"http://localhost:{49152 + secrets.randbelow(16384)}/callback"
         metadata = OAuthClientMetadata(
             client_name="wizolt",
-            redirect_uris=[redirect_uri],  # pyright: ignore[reportArgumentType] - pydantic coerces the str
+            redirect_uris=[self.redirect_uri],  # pyright: ignore[reportArgumentType] - pydantic coerces the str
             grant_types=["authorization_code", "refresh_token"],
             response_types=["code"],
             # A public client with PKCE, as the MCP spec requires of a client that cannot keep a
@@ -237,12 +244,13 @@ class WizoltOAuth(OAuthClientProvider):
             await flow.aclose()
 
     async def redirect(self, authorization_url: str) -> None:
-        if self.callback is None:
+        if not self.interactive:
             raise RuntimeError("authentication required; run /mcp connect " + self.server_name)
-        await self.callback.start()
+        if self.callback:
+            await self.callback.start()
         if self.notify:
             self.notify("Open this URL to authorize MCP server `" + self.server_name + "`:\n" + authorization_url)
-        if self.can_open_browser():
+        if self.callback and self.can_open_browser():
             # Launched, not awaited: `webbrowser.open` may block on the launcher, and neither the
             # wait for the callback nor a shutdown should wait on it. The link above is the path
             # that always works.
@@ -260,6 +268,21 @@ class WizoltOAuth(OAuthClientProvider):
         return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
     async def receive(self) -> AuthorizationCodeResult:
+        if self.interactive and self.read_callback:
+            url = (await asyncio.wait_for(self.read_callback(), self.callback_timeout)).strip()
+            target, _, query = url.partition("?")
+            if target != self.redirect_uri or "#" in url or not url.isprintable():
+                raise ValueError("Unexpected OAuth callback URL")
+            params = parse_qs(query, keep_blank_values=True, errors="strict", max_num_fields=64)
+            if "error" in params:
+                raise ValueError("Authorization denied")
+            if any(len(values) != 1 for values in params.values()):
+                raise ValueError("Duplicate OAuth callback parameters")
+            fields = {key: values[0] for key, values in params.items()}
+            if not fields.get("code") or not fields.get("state"):
+                raise ValueError("Missing OAuth code or state")
+            # The SDK compares state, checks the issuer and exchanges the code with its PKCE verifier.
+            return AuthorizationCodeResult(code=fields["code"], state=fields["state"], iss=fields.get("iss"))
         assert self.callback is not None, "only an interactive login redirects"
         return await self.callback.wait(self.callback_timeout)
 

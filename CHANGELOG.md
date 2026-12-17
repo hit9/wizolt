@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `wizolt mcp` commands to manage HTTP and stdio servers, inspect credentials offline, and check live status for one or all servers. OAuth login supports pasting a callback URL over SSH with `--no-browser`. The CLI, terminal app and ACP share saved logins. Includes offline tests and a [command guide](https://wizolt.readthedocs.io/en/latest/mcp.html).
+
 ## 0.84.1 - 2026-12-14
 
 - ACP clients without form support now get clarification questions in chat. Wizolt hides the Ask tool and keeps permission prompts available.

@@ -205,6 +205,7 @@ Commands
   wizolt models [--provider NAME]          List configured and discovered model IDs.
   wizolt wires [--json]                   List request protocol choices for run --wire.
   wizolt acp                              Serve Agent Client Protocol over stdio for editors.
+  wizolt mcp ACTION                       Manage MCP servers and logins. See wizolt mcp --help.
   wizolt plugin ACTION                    Inspect and manage plugins. See wizolt plugin --help.
   wizolt update                           Upgrade wizolt (alias: upgrade).
 
@@ -236,6 +237,14 @@ sessions, providers, models and wires each print one JSON object with --json."""
 
 def main(argv: list[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments[:1] == ["--config"] and arguments[2:3] == ["mcp"]:
+        arguments = ["mcp", *arguments[:2], *arguments[3:]]
+    elif arguments and arguments[0].startswith("--config=") and arguments[1:2] == ["mcp"]:
+        arguments = ["mcp", arguments[0], *arguments[2:]]
+    if arguments[:1] == ["mcp"]:
+        from wizolt.ui.mcp_commands import main as mcp_main
+
+        return mcp_main(arguments[1:])
     if arguments[:1] == ["plugin"]:
         from wizolt.ui.cli.plugin_commands import main as plugin_main
 

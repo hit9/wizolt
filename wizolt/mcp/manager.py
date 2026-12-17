@@ -8,7 +8,7 @@ import json
 import os
 import re
 from collections.abc import Awaitable, Callable, Coroutine
-from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, TextIO, TypeVar
 
 from wizolt.base import ConfigError, Json, ToolError, run_blocking
 from wizolt.config import ConfigFile
@@ -78,15 +78,17 @@ class MCPManager:
     STATUS_MARKER: ClassVar[str] = "●"
     AUTH_STATUS_RE: ClassVar[re.Pattern] = re.compile(r"\b(?:401|403)\b")
 
-    def __init__(self, session: Session):
+    def __init__(self, session: Session, *, read_callback: Callable[[], Awaitable[str]] | None = None, stdio_stderr: TextIO | None = None):
         self.session = session
+        self.read_callback = read_callback
+        self.stdio_stderr = stdio_stderr
         self.tools: dict[str, list[MCPToolInfo]] = {}
         self.resources: dict[str, list[MCPResourceInfo]] = {}
         self.server_errors: dict[str, str] = {}
         self.server_skips: dict[str, str] = {}
         self.discovery_status: str = "stale"  # stale | discovering | ready | error
         self._configs_cache: list[MCPServerConfig] | None = None
-        self._oauth_token_store = MCPFileTokenStore(self.session.data_path("mcp-oauth", "tokens.json"))
+        self._oauth_token_store = MCPFileTokenStore.for_data_dir(self.session.data_path())
         self._oauth_lock: asyncio.Lock | None = None
         self._oauth_lock_loop: asyncio.AbstractEventLoop | None = None
         self._refresh_gates: dict[str, asyncio.Lock] = {}
@@ -228,7 +230,7 @@ class MCPManager:
                 logins = self._logins.get(config.url, 0)
                 if has_tokens:
                     await self.discover_server(name)
-                    if not self._oauth_reauthorization_required(name):
+                    if not self.authorization_required(name):
                         return self._connect_result(name, compact=_compact)
                 async with self._oauth_gate():
                     # Another connect to this server logged in while this one waited for the
@@ -254,7 +256,7 @@ class MCPManager:
         """One-line server status used by the batch connect/manager UIs: '● kind  `name` — detail'."""
         return f"{self.STATUS_MARKER} {kind}  `{name}` — {detail}"
 
-    def _oauth_reauthorization_required(self, name: str) -> bool:
+    def authorization_required(self, name: str) -> bool:
         issue = self.server_issue(name)
         if issue is None or issue[0] != "error":
             return False
@@ -551,6 +553,7 @@ class MCPManager:
             notify=notify,
             callback_timeout=self.login_timeout(),
             refresh_gate=self._refresh_gate(config.url),
+            read_callback=self.read_callback if interactive else None,
         )
 
     def _refresh_gate(self, server_url: str) -> asyncio.Lock:
@@ -595,7 +598,7 @@ class MCPManager:
         return resolved
 
     def _transport(self, config: MCPServerConfig, headers: dict[str, str], auth: WizoltOAuth | None = None) -> StdioServerParameters | Transport:
-        from mcp.client.stdio import StdioServerParameters
+        from mcp.client.stdio import StdioServerParameters, stdio_client
         from mcp.client.streamable_http import streamable_http_client
         from mcp.shared._httpx_utils import create_mcp_http_client
 
@@ -606,7 +609,8 @@ class MCPManager:
             # named variables and does not inherit everything.
             env = {**os.environ, **config.env} if config.env else {}
             env.update(self._secret_env(config))
-            return StdioServerParameters(command=config.command, args=list(config.args), env=env or None)
+            params = StdioServerParameters(command=config.command, args=list(config.args), env=env or None)
+            return params if self.stdio_stderr is None else stdio_client(params, errlog=self.stdio_stderr)
 
         from mcp.shared.exceptions import MCPError
 
