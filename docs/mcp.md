@@ -51,8 +51,8 @@ wizolt mcp add local -- npx -y example-mcp
 ### Check a connection
 
 `list` and `get` work offline. They show the authentication method and local credential
-state. For example, `refreshable` means the access token has expired and a refresh token is
-saved. `available` means the required environment variables are set.
+state. For example, `refreshable` means the access token has expired and wizolt has
+the credentials to request a new one. `available` means the required environment variables are set.
 
 ```sh
 wizolt mcp status sentry

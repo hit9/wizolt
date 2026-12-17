@@ -19,6 +19,12 @@ import anyio
 import httpx2
 from mcp.client.auth import OAuthClientProvider
 from mcp.client.auth.oauth2 import OAuthContext
+from mcp.client.auth.utils import (
+    build_oauth_authorization_server_metadata_discovery_urls,
+    create_oauth_metadata_request,
+    handle_auth_metadata_response,
+    issuers_match,
+)
 from mcp.shared.auth import AuthorizationCodeResult, OAuthClientMetadata
 from mcp.shared.inbound import MCP_PROTOCOL_VERSION_HEADER
 
@@ -28,6 +34,20 @@ CALLBACK_PAGE = (
     "<!doctype html><html><head><meta charset='utf-8'><title>wizolt</title></head>"
     "<body style='font-family:sans-serif'><p>{message}</p><p>You can close this tab and return to wizolt.</p></body></html>"
 )
+
+
+def parse_callback(query: str) -> AuthorizationCodeResult:
+    """Validate both callback paths without reflecting server-provided error text."""
+    params = parse_qs(query, keep_blank_values=True, errors="strict", max_num_fields=64)
+    if "error" in params:
+        raise RuntimeError("authorization denied")
+    if any(len(values) != 1 for values in params.values()):
+        raise ValueError("Duplicate OAuth callback parameters")
+    fields = {key: values[0] for key, values in params.items()}
+    if not fields.get("code") or not fields.get("state"):
+        raise ValueError("Missing OAuth code or state")
+    # The SDK compares state, checks the issuer and exchanges the code with its PKCE verifier.
+    return AuthorizationCodeResult(code=fields["code"], state=fields["state"], iss=fields.get("iss"))
 
 
 class LoopbackCallback:
@@ -80,20 +100,21 @@ class LoopbackCallback:
             if target is None or target.path != "/callback":
                 self.respond(writer, "404 Not Found", "Not found.")
                 return
-            query = {key: values[0] for key, values in parse_qs(target.query).items()}
             if self.result is None or self.result.done():
                 self.respond(writer, "409 Conflict", "This authorization was already handled.")
-            elif error := query.get("error"):
-                detail = query.get("error_description") or error
-                self.result.set_exception(RuntimeError("authorization denied: " + detail))
-                self.respond(writer, "400 Bad Request", "Authorization failed: " + detail)
-            elif code := query.get("code"):
-                self.result.set_result(AuthorizationCodeResult(code=code, state=query.get("state"), iss=query.get("iss")))
-                self.respond(writer, "200 OK", "Authorization complete.")
+                return
+            try:
+                result = parse_callback(target.query)
+            except RuntimeError as denied:
+                self.result.set_exception(denied)
+                self.respond(writer, "400 Bad Request", "Authorization denied.")
+            except ValueError:
+                self.respond(writer, "400 Bad Request", "Invalid OAuth callback.")
             else:
-                self.respond(writer, "400 Bad Request", "The callback carried no authorization code.")
+                self.result.set_result(result)
+                self.respond(writer, "200 OK", "Authorization complete.")
             await writer.drain()
-        except (OSError, TimeoutError, UnicodeDecodeError):
+        except (OSError, TimeoutError, ValueError):
             pass
         finally:
             writer.close()
@@ -227,6 +248,21 @@ class WizoltOAuth(OAuthClientProvider):
                 await self._initialize()
                 if self.needs_refresh():
                     self.context.protocol_version = request.headers.get(MCP_PROTOCOL_VERSION_HEADER)
+                    # A fresh SDK context has no token endpoint and defaults to /token on
+                    # the MCP host. Only the registered issuer can tell us where to refresh.
+                    client = self.context.client_info
+                    if client and client.issuer:
+                        self.context.oauth_metadata = None
+                        for url in build_oauth_authorization_server_metadata_discovery_urls(client.issuer, self.context.server_url):
+                            retry, metadata = await handle_auth_metadata_response((yield create_oauth_metadata_request(url)))
+                            if metadata:
+                                if issuers_match(str(metadata.issuer), client.issuer):
+                                    self.context.oauth_metadata = metadata
+                                break
+                            if not retry:
+                                break
+                        if self.context.oauth_metadata is None:
+                            raise RuntimeError("Could not verify the OAuth issuer for token refresh")
                     await self._handle_refresh_response((yield await self._refresh_token()))
         # The SDK's flow now finds a valid token, or none -- a failed refresh clears it -- and
         # handles the request, including a 401, as it always does.
@@ -273,16 +309,7 @@ class WizoltOAuth(OAuthClientProvider):
             target, _, query = url.partition("?")
             if target != self.redirect_uri or "#" in url or not url.isprintable():
                 raise ValueError("Unexpected OAuth callback URL")
-            params = parse_qs(query, keep_blank_values=True, errors="strict", max_num_fields=64)
-            if "error" in params:
-                raise ValueError("Authorization denied")
-            if any(len(values) != 1 for values in params.values()):
-                raise ValueError("Duplicate OAuth callback parameters")
-            fields = {key: values[0] for key, values in params.items()}
-            if not fields.get("code") or not fields.get("state"):
-                raise ValueError("Missing OAuth code or state")
-            # The SDK compares state, checks the issuer and exchanges the code with its PKCE verifier.
-            return AuthorizationCodeResult(code=fields["code"], state=fields["state"], iss=fields.get("iss"))
+            return parse_callback(query)
         assert self.callback is not None, "only an interactive login redirects"
         return await self.callback.wait(self.callback_timeout)
 

@@ -223,17 +223,18 @@ class MCPServerTokens:
         self.server_url = server_url
         self.token_key = ("mcp-oauth-token", store.token_key(server_url, "/tokens"))
         self.expiry_key = ("mcp-oauth-token-expiry", store.token_key(server_url, "/token_expiry"))
+        self.client_key = ("mcp-oauth-client-info", store.token_key(server_url, "/client_info"))
 
     async def status(self) -> str:
         """Local credential state only. Never contact a server or start a refresh."""
         if not os.path.exists(self.store.path):
             return "logged_out"
-        value, expiry = await self.store.read_entries(self.token_key, self.expiry_key)
+        value, expiry, client = await self.store.read_entries(self.token_key, self.expiry_key, self.client_key)
         if not value or not value.get("access_token"):
             return "logged_out"
         expires_at = (expiry or {}).get("expires_at")
         if isinstance(expires_at, int | float) and expires_at <= time.time():
-            return "refreshable" if value.get("refresh_token") else "expired"
+            return "refreshable" if value.get("refresh_token") and client and client.get("client_id") else "expired"
         return "logged_in"
 
     async def load_tokens(self) -> tuple[OAuthToken | None, float | None]:
@@ -256,7 +257,7 @@ class MCPServerTokens:
     async def get_client_info(self) -> OAuthClientInformationFull | None:
         from mcp.shared.auth import OAuthClientInformationFull
 
-        value = await self.store.get(self.store.token_key(self.server_url, "/client_info"), collection="mcp-oauth-client-info")
+        (value,) = await self.store.read_entries(self.client_key)
         return OAuthClientInformationFull.model_validate(value) if value else None
 
     async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
@@ -269,12 +270,7 @@ class MCPServerTokens:
             collection=LEGACY_REGISTRATION_COLLECTION,
         )
         expires_at = client_info.client_secret_expires_at
-        await self.store.put(
-            self.store.token_key(self.server_url, "/client_info"),
-            client_info.model_dump(mode="json"),
-            collection="mcp-oauth-client-info",
-            ttl=expires_at - time.time() if expires_at else None,
-        )
+        await self.store.write_entries({self.client_key: client_info.model_dump(mode="json")}, ttl=expires_at - time.time() if expires_at else None)
 
     async def drop_legacy_registration(self) -> bool:
         """Drop this server's stored credentials when they predate the public-client request; see

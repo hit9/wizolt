@@ -125,7 +125,11 @@ async def read_callback() -> str:
     try:
         if original:
             hidden = original.copy()
-            hidden[3] &= ~termios.ECHO
+            # Canonical input silently drops the tail of long callback URLs, including state.
+            hidden[3] &= ~(termios.ECHO | termios.ICANON)
+            hidden[6] = original[6].copy()
+            hidden[6][termios.VMIN] = 1
+            hidden[6][termios.VTIME] = 0
             termios.tcsetattr(fd, termios.TCSANOW, hidden)
         print("Paste the full callback URL (input hidden): ", end="", file=sys.stderr, flush=True)
         loop.add_reader(fd, ready.set)
@@ -134,6 +138,8 @@ async def read_callback() -> str:
             await ready.wait()
             ready.clear()
             part = os.read(fd, 4096)
+            if original and b"\x04" in part:
+                return ""
             if not part or b"\n" in part:
                 return (line + part.split(b"\n", 1)[0]).decode()
             line.extend(part)

@@ -140,6 +140,30 @@ async def test_callback_paste_hides_input_and_restores_terminal(monkeypatch, can
             with pytest.raises(asyncio.CancelledError):
                 await reading
         else:
-            terminal.write(b"http://localhost/callback?code=hidden\n")
-            assert await asyncio.wait_for(reading, 2) == "http://localhost/callback?code=hidden"
+            # Signed authorization codes can exceed the terminal's canonical line limit.
+            url = "http://localhost/callback?code=" + "x" * 5000 + "&state=hidden"
+            await asyncio.to_thread(terminal.write, (url + "\n").encode())
+            assert await asyncio.wait_for(reading, 2) == url
         assert termios.tcgetattr(slave) == original
+
+
+def test_add_beside_dotted_keys_keeps_root_settings_at_the_root(tmp_path):
+    path = tmp_path / "config.toml"
+    original = 'mcp.a.url = "https://example.com/a"\nother = 1 # top level\n[paths]\ndata_dir = "data"\n'
+    path.write_text(original)
+    command = ["mcp", "--config", str(path)]
+    assert main([*command, "add", "b", "--url", "https://example.com/b"]) == 0
+    expected = tomllib.loads(original)
+    expected["mcp"]["b"] = {"url": "https://example.com/b"}
+    assert tomllib.loads(path.read_text()) == expected
+    assert main([*command, "remove", "b"]) == 0
+    assert tomllib.loads(path.read_text()) == tomllib.loads(original)
+    assert "# top level" in path.read_text()
+
+
+def test_remove_keeps_following_server_comment_in_place(tmp_path):
+    path = tmp_path / "config.toml"
+    following = '# about b\n[mcp.b]\ncommand = "server"\n'
+    path.write_text('[mcp.a]\nurl = "https://example.com/a"\n\n' + following)
+    assert main(["mcp", "--config", str(path), "remove", "a"]) == 0
+    assert following in path.read_text()

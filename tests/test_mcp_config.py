@@ -412,6 +412,9 @@ class TestMCPManagerDiscovery:
 
         assert auth.context.is_token_valid() is False
         assert auth.context.can_refresh_token() is True
+        assert await tokens.status() == "refreshable"
+        await s.mcp._oauth_token_store.delete(config.url + "/client_info", collection="mcp-oauth-client-info")
+        assert await tokens.status() == "expired"
 
     async def test_refresh_during_provider_initialization_keeps_token_and_expiry_together(self, tmp_path, monkeypatch):
         from mcp.shared.auth import OAuthToken
@@ -488,7 +491,7 @@ class TestMCPManagerDiscovery:
         assert page.status_code == 200 and "Authorization complete" in page.text
         assert (result.code, result.state) == ("c0de", "s")
 
-    async def test_denied_oauth_login_fails_with_the_servers_reason(self, monkeypatch):
+    async def test_denied_oauth_login_does_not_echo_callback_fields(self, monkeypatch):
         import webbrowser
 
         import httpx2
@@ -500,10 +503,11 @@ class TestMCPManagerDiscovery:
 
         await auth.redirect("https://login.example/authorize")
         async with httpx2.AsyncClient() as http:
-            await http.get(f"http://127.0.0.1:{auth.callback.port}/callback", params={"error": "access_denied", "error_description": "user said no"})
+            page = await http.get(f"http://127.0.0.1:{auth.callback.port}/callback", params={"error": "access_denied", "error_description": "sensitive-detail"})
 
-        with pytest.raises(RuntimeError, match="authorization denied: user said no"):
+        with pytest.raises(RuntimeError, match="authorization denied") as denied:
             await auth.receive()
+        assert page.status_code == 400 and "sensitive-detail" not in page.text + str(denied.value)
 
     def test_interactive_run_op_builds_interactive_oauth_client(self, monkeypatch):
         import mcp.client

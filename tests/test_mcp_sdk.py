@@ -651,7 +651,7 @@ def oauth_server(auth: MemoryAuthServer, era: str = "modern", *, issuer: str = "
 
 @contextlib.asynccontextmanager
 async def login_server(
-    monkeypatch, era: str, auth: MemoryAuthServer | None = None, *, stall: Stall | None = None, headless: bool = False, **server_options
+    monkeypatch, era: str, auth: MemoryAuthServer | None = None, *, stall: Stall | None = None, headless: bool = False, seen: list | None = None, **server_options
 ):
     """Serve an OAuth-protected fixture and stand a scripted browser in for the user's.
 
@@ -669,7 +669,7 @@ async def login_server(
     auth = auth or MemoryAuthServer()
     browser = Browser(asyncio.get_running_loop(), auth)
     monkeypatch.setattr(webbrowser, "open", browser.open)
-    async with serve_http(monkeypatch, oauth_server(auth, era, **server_options), stall=stall):
+    async with serve_http(monkeypatch, oauth_server(auth, era, **server_options), stall=stall, seen=seen):
         yield auth, browser
 
 
@@ -728,6 +728,22 @@ async def test_interactive_connect_logs_in_through_the_browser_and_stores_the_lo
     assert notices == ["Open this URL to authorize MCP server `fixture`:\n" + browser.opened[0]]
     (client,) = auth.clients.values()
     assert str(client.redirect_uris[0]).startswith("http://localhost:") and client.client_name == "wizolt"
+
+
+async def test_refresh_stops_when_metadata_no_longer_matches_registered_issuer(tmp_path, monkeypatch):
+    now = int(time.time())
+    monkeypatch.setattr(time, "time", lambda: now)
+    auth = MemoryAuthServer(access_ttl=5)
+    async with login_server(monkeypatch, "modern", auth, issuer="http://127.0.0.1:9000"):
+        assert await oauth_session(tmp_path).mcp.connect_server("fixture", interactive=True) == CONNECTED
+
+    now += 60
+    seen = []
+    async with login_server(monkeypatch, "modern", auth, issuer="http://127.0.0.1:9999", seen=seen):
+        restarted = oauth_session(tmp_path)
+        await restarted.mcp.connect_server("fixture")
+        assert not restarted.mcp.connected("fixture")
+        assert not any(route == "/token" for route, _ in seen)
 
 
 @pytest.mark.parametrize("rotate", [True, False], ids=["rotating", "reused-refresh-token"])
@@ -958,7 +974,8 @@ async def test_mcp_cli_login_reused_and_refreshed_by_another_session(tmp_path, m
     now = int(time.time())
     monkeypatch.setattr(time, "time", lambda: now)
     pasted = []
-    async with login_server(monkeypatch, "modern", MemoryAuthServer(access_ttl=5)) as (auth, browser):
+    seen = []
+    async with login_server(monkeypatch, "modern", MemoryAuthServer(access_ttl=5), issuer="http://127.0.0.1:9000", seen=seen) as (auth, browser):
 
         class Paste(io.StringIO):
             def readline(self, *args):
@@ -986,6 +1003,8 @@ async def test_mcp_cli_login_reused_and_refreshed_by_another_session(tmp_path, m
         assert await manager.connect_server("fixture") == CONNECTED
         await manager.close()
         assert auth.refreshes == 1
+        # Both code exchange and refresh must reach the authorization server, even after restart.
+        assert [headers["host"] for route, headers in seen if route == "/token"] == ["127.0.0.1:9000"] * 2
         assert await asyncio.to_thread(main, [*command, "status", "fixture", "--json"]) == 0
         (row,) = json.loads(capsys.readouterr().out)["servers"]
         assert row["status"] == "connected" and row["auth_status"] == "logged_in"

@@ -937,7 +937,7 @@ model = ""
         lease and fail explicitly on conflict. Updating individual keys preserves comments.
         """
         import tomlkit
-        from tomlkit.items import Comment, Table
+        from tomlkit.items import Comment, InlineTable, Table
 
         path = os.path.realpath(path)
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -951,25 +951,33 @@ model = ""
             if dict(table) != expected:
                 raise ConfigError("Configuration changed concurrently; retry the update")
             for key in reset:
-                removed = table.pop(key, None)
+                removed = table.get(key)
                 # TOMLKit attaches the next section's standalone comments to the preceding
-                # table (or its last subtable). Keep them when that table is deleted.
+                # table. Leave that separator at its original position, even between siblings.
+                tail = []
                 while isinstance(removed, Table):
-                    tail = []
                     body = reversed(removed.value.body)
+                    removed = None
                     for name, item in body:
                         if name is not None:
                             removed = item
                             break
                         tail.append(item)
-                    else:
-                        removed = None
-                    if any(isinstance(item, Comment) for item in tail):
-                        parent = table if isinstance(table, Table) else document
-                        for item in reversed(tail):
-                            parent.add(item)
+                if any(isinstance(item, Comment) for item in tail):
+                    separator = tomlkit.table(is_super_table=True)
+                    separator.add(tomlkit.ws("".join(item.as_string() for item in reversed(tail))))
+                    table[key] = separator
+                else:
+                    table.pop(key, None)
             for key, value in values.items():
-                table[key] = value
+                # Inserting a header among dotted keys moves all subsequent root values
+                # into the new section. Append new sections at the end of the document.
+                if len(section) == 1 and isinstance(value, dict) and table and key not in table and not isinstance(table, InlineTable):
+                    parent = tomlkit.table(is_super_table=True)
+                    parent[key] = value
+                    document.append(section[0], parent)
+                else:
+                    table[key] = value
             ConfigFile.write_atomic(path, tomlkit.dumps(document))
 
     @staticmethod
