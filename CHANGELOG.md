@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed daily update checks across restarts. A failed first check waits 24 hours before retrying. A cancelled check or a timestamp in the future allows a retry at the next startup. Malformed PyPI responses and withdrawn releases no longer trigger upgrade notices. Added offline regression tests.
+
 - Updated 16 locked dependencies, including openai 3.66.0, httpx2 and httpcore2 2.18.1, pydantic 2.14.4, wcwidth 0.9.6 and Ruff 0.17.7. All targets passed the seven-day cooldown, PyPI withdrawal and OSV checks. Verified all 263 changed artifact hashes and sizes against PyPI. The lock adds no package names. Set the pytest-asyncio fixture loop scope explicitly to match the existing per-test loops.
 
 - Fixed OAuth refresh after restarting with a separate authorization server. Both login paths validate callbacks without echoing denial details. Long pasted redirects, expired client registrations and TOML files with dotted keys now have regression coverage. [Benchmark comparison](https://github.com/hit9/wizolt/blob/master/benchmarks/README.md#mcp-cli-review).

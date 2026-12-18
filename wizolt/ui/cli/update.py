@@ -65,7 +65,7 @@ class UpdateChecker:
 
         cached_at, cached_latest = self._load()
         self.status.latest = cached_latest
-        if self.status.checking or time.time() - cached_at < self.INTERVAL_SECONDS:
+        if self.status.checking or 0 <= time.time() - cached_at < self.INTERVAL_SECONDS:
             return False
         self.status.checking = True
         return True
@@ -81,20 +81,26 @@ class UpdateChecker:
             self.status.latest = await self.fetch_latest()
             self.status.error = ""
         except Exception as error:  # noqa: BLE001 - an expected maintenance failure; the status is the report.
+            if isinstance(error, WizoltError):
+                # An invalid or withdrawn release must not renew an old upgrade notice.
+                self.status.latest = ""
             self.status.error = Text.clean(str(error))
         finally:
             self.status.checking = False
-            cache_path = self.cache_path
-            latest = self.status.latest
-            checked_at = time.time()
-            await run_blocking(lambda: UpdateChecker._save(cache_path, latest, checked_at))
+
+        # Cancellation during shutdown leaves the previous timestamp due for a retry.
+        cache_path = self.cache_path
+        latest = self.status.latest
+        checked_at = time.time()
+        await run_blocking(lambda: UpdateChecker._save(cache_path, latest, checked_at))
 
     def _load(self) -> tuple[float, str]:
         with contextlib.suppress(Exception):
             with open(self.cache_path, encoding="utf-8") as file:
                 data = json.load(file)
-            latest = str(data.get("latest") or "")
-            if UpdateStatus.parse_version(latest) is not None:
+            latest = data.get("latest")
+            # A completed but failed first probe has a timestamp and no known version.
+            if isinstance(latest, str) and (not latest or UpdateStatus.parse_version(latest) is not None):
                 return float(data.get("checked_at") or 0), latest
         return 0.0, ""
 
@@ -134,9 +140,11 @@ class UpdateChecker:
         """The version in a PyPI JSON body. Pure, so both transports agree on what is acceptable."""
         with contextlib.suppress(ValueError):
             data = json.loads(payload.decode("utf-8", "replace"))
-            version = data.get("info", {}).get("version") if isinstance(data, dict) else ""
-            if isinstance(version, str) and UpdateStatus.parse_version(version) is not None:
-                return version
+            info = data.get("info") if isinstance(data, dict) else None
+            if isinstance(info, dict) and not info.get("yanked"):
+                version = info.get("version")
+                if isinstance(version, str) and UpdateStatus.parse_version(version) is not None:
+                    return version
         raise WizoltError("invalid PyPI version response")
 
     def status_line(self) -> str:
