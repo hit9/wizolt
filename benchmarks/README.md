@@ -9,6 +9,29 @@ document any retained cost. Update `baselines/` and this README's reference befo
 never accept a regression merely by replacing the baseline. If the environment or workload changed,
 remeasure the previous reference revision too so the comparison remains meaningful.
 
+## 0.84.2 release reference
+
+The [merged reference](baselines/linux-arm64-py314-0.84.2.json) measures `d2116a30`
+against [0.84.1 remeasured](results/linux-arm64-py314-before-0.84.2.json) at `a7efd378`.
+Both runs used Linux ARM64, CPython 3.14.7 and the 0.84.2 dependency set. All 12
+output digests matched over nine samples per timing metric. The two-width replay
+probe retained 220 fewer bytes. This comparison isolates source changes and does
+not measure the impact of switching dependency versions.
+
+Nine medians rose by more than 10% in the full run. An
+[alternating repeat](results/linux-arm64-py314-0.84.2-repeat.json) measured four
+batches of nine samples per revision. Four increases persisted. A
+[second repeat](results/linux-arm64-py314-0.84.2-pinned.json) restricted both
+revisions to logical CPUs 2 and 3 and alternated the order within each workload.
+None of the four increases exceeded 10% under those conditions.
+
+| Workload | Full run | Alternating repeat | CPU-restricted repeat |
+| --- | ---: | ---: | ---: |
+| 20 reads with hooks | +19.67% | +31.06% | −12.92% |
+| 8 MiB hook output | +15.67% | +28.85% | −9.25% |
+| Warm replay of 300 blocks | +11.36% | +10.10% | +4.06% |
+| Import `wizolt.model` | +19.01% | +11.37% | +1.29% |
+
 ## MCP CLI review
 
 The [merged run](results/linux-arm64-py314-mcp-cli.json) measured `cf0e9e92` against
