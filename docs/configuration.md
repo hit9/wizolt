@@ -290,25 +290,26 @@ All keys below belong under `[memory]`. Omit any you do not need.
 | `systemone_model` | Provider model | Override the scoring model |
 | `systemone_threshold` | `0.8` | Minimum relevance score, from 0 to 1 |
 
-Local BM25 search needs no account. To filter its results with a System One
-service such as Jev, configure a dedicated provider with the **full HTTPS decision
-endpoint** and set `decision` in [secrets.toml](#api-keys). This sends up to 2,000
+Local BM25 search needs no account. Optional System One scoring filters its
+results before they reach the conversation model. This sends up to 2,000
 characters of your input and up to 16 candidate summaries to that service.
 The extra call can add up to two seconds and may incur a charge. When the
 service fails, wizolt skips dynamic matches for that input.
 
-```toml
-[provider.decision]
-url = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone"
-model = "decision-model"
+If you already use [Alibaba Cloud Token Plan](https://help.aliyun.com/zh/model-studio/token-plan-decision-model),
+use your existing provider name below. For an HTTPS base URL ending in `/v1`,
+wizolt appends `/systemone` for scoring only. Chat and extraction keep their own models.
 
+```toml
 [memory]
-systemone_provider = "decision"
+systemone_provider = "aliyun-tokenplan"
+systemone_model = "decision-model"
 ```
 
-The example uses [Alibaba Cloud Token Plan](https://help.aliyun.com/zh/model-studio/token-plan-decision-model).
-For [TypeSafe](https://api.typesafe.ai/docs), use `https://api.typesafe.ai/v1/systemone`
-and a Jev model name from your account's `/v1/models` list.
+You can also use a dedicated provider with the full HTTPS decision endpoint
+and its own key in [secrets.toml](#api-keys). For [TypeSafe](https://api.typesafe.ai/docs),
+use `https://api.typesafe.ai/v1/systemone` and a Jev model from your account's
+`/v1/models` list.
 
 ### Local files
 

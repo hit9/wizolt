@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- System One memory scoring can reuse an existing provider whose HTTPS base URL ends in `/v1`. Set `memory.systemone_model` to choose a decision model without changing chat or extraction. Added configuration examples and offline routing tests.
+
 ## 0.85.0 - 2026-12-23
 
 - Added default-on long-term memory for project decisions and user preferences. Ask wizolt to remember or forget facts, manage local Markdown files with `/memory`, or use `/memory off` to stop automatic learning and recall. Extraction uses extra model tokens. Includes [configuration guidance](https://wizolt.readthedocs.io/en/latest/configuration.html#memory) and offline tests for provider requests, cache reuse, project isolation and manual edits.

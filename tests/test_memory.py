@@ -195,19 +195,33 @@ async def test_memory_commands_and_disable_persist(tmp_path):
     await s.memory.close()
 
 
-async def test_systemone_reranks_bounded_candidates_without_bodies(monkeypatch):
+@pytest.mark.parametrize(
+    ("path", "endpoint", "override"),
+    [
+        ("/systemone", "/systemone", ""),
+        ("/compatible-mode/v1", "/compatible-mode/v1/systemone", "decision-model"),
+        ("/v1/", "/v1/systemone", "decision-model"),
+        ("/v1/systemone", "/v1/systemone", ""),
+    ],
+)
+async def test_systemone_reranks_bounded_candidates_without_bodies(monkeypatch, path, endpoint, override):
     seen = []
 
     def respond(req):
         payload = json.loads(req.content)
         seen.append(payload)
+        assert str(req.url) == "https://example.com" + endpoint
+        assert payload["model"] == "decision-model"
         assert "hidden" not in str(payload)
         return httpx2.Response(200, json={"answers": {i: {"noul": v} for i, v in zip(payload["questions"], [0.8, 0.5, 0.9])}})
 
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(respond))
     monkeypatch.setattr(httpx2, "AsyncClient", lambda **kw: client)
     items = [Fact(str(i), "candidate", "hidden", "global") for i in range(3)]
-    result = await rank(ProviderConfig(url="https://example.com/systemone", key="test", model="decision-model"), "", "q", items, 0.8)
+    provider = ProviderConfig(url="https://example.com" + path, key="test", model="chat" if override else "decision-model")
+    result = await rank(provider, override, "q", items, 0.8)
+    assert provider.url == "https://example.com" + path
+    assert provider.model == ("chat" if override else "decision-model")
     assert result == [items[2], items[0]]
     assert len(seen) == 1
 
