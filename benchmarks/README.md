@@ -9,6 +9,34 @@ document any retained cost. Update `baselines/` and this README's reference befo
 never accept a regression merely by replacing the baseline. If the environment or workload changed,
 remeasure the previous reference revision too so the comparison remains meaningful.
 
+## 0.85.0 release reference
+
+The [merged reference](baselines/linux-arm64-py314-0.85.0.json) measures `ef9d8bd2`
+against [0.84.2](baselines/linux-arm64-py314-0.84.2.json) at `d2116a30`. Both
+runs used Linux ARM64, CPython 3.14.7, the same locked dependencies and nine
+samples per metric. All 12 output digests matched. Two-width replay retained
+580 more bytes.
+
+Seven medians rose by more than 10% in the historical comparison. An
+[alternating repeat](results/linux-arm64-py314-0.85.0-repeat.json) pinned both
+revisions to CPUs 2 and 3 and reversed the order for a second batch of nine
+samples. The median first frame took 104.33 ms before and 105.32 ms after.
+Bootstrap with three skills went from 103.87 to 112.19 ms. Two increases
+remained above 10%.
+
+| Workload | Historical change | Repeat before | Repeat after | Repeat change |
+| --- | ---: | ---: | ---: | ---: |
+| Ten headless turns without hooks | +22.61% | 15.10 ms | 18.01 ms | +19.25% |
+| Revisit a cached width, 100 blocks | +92.31% | 12.77 µs | 16.08 µs | +25.94% |
+
+A [same-revision comparison](results/linux-arm64-py314-0.85.0-memory.json) toggled
+memory on `ef9d8bd2` for four alternating batches of nine samples per setting.
+Ten headless turns took 15.39 ms with memory off and 16.47 ms with memory on.
+This includes starting the local index and checking for matches on each input.
+It excludes network calls and extraction. We retain the cost for automatic
+recall. The cached-width probe uses an isolated renderer without a memory
+session. Its remaining difference was about 3 µs per revisit.
+
 ## 0.84.2 release reference
 
 The [merged reference](baselines/linux-arm64-py314-0.84.2.json) measures `d2116a30`
