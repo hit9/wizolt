@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Wizolt now asks for short, direct replies with a bold takeaway for each question in a list. Ordinary answers skip unnecessary code references. Code reviews still include file paths and line numbers.
+
 ## 0.84.2 - 2026-12-19
 
 - Added `wizolt mcp` commands to manage HTTP and stdio servers, inspect credentials offline, and check live status for one or all servers. OAuth login supports pasting a callback URL over SSH with `--no-browser`. The CLI, terminal app and ACP share saved logins. Includes offline tests and a [command guide](https://wizolt.readthedocs.io/en/latest/mcp.html).

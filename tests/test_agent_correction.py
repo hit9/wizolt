@@ -288,6 +288,14 @@ def test_system_prompt_asks_for_plain_markdown_without_prescribing_a_template():
     """Let longer replies use headings while keeping short replies free of mandatory sections."""
     output = SYSTEM_PROMPT.partition("OUTPUT:")[2].partition("LANGUAGE:")[0]
     assert "A short answer can stand alone" in output
+    assert "one bullet per question" in output
+    assert "**short conclusion**" in output
     assert "descriptive Markdown headings" in output
     assert "one blank line between headings, paragraphs, and lists" in output
     assert not any(word in output.lower() for word in ("blank row", "indent", "color", "divider"))
+
+
+def test_system_prompt_reserves_routine_code_references_for_reviews():
+    review, _, output = SYSTEM_PROMPT.partition("REVIEW:")[2].partition("OUTPUT:")
+    assert "path:line references" in review
+    assert "Outside reviews, omit file paths, internal names, and source quotes unless requested or needed to act" in output
