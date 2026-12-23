@@ -61,6 +61,14 @@ Switching providers and models mid-session.
 **`/sessions [all]`** — Browse saved sessions and re-enter one; `/resume` is the same command.
 See [Switching sessions](usage.md#switching-sessions).
 
+**`/memory`** — List memories available to the main agent. A star marks a pinned entry.
+Use `/memory search TEXT` to find an ID, then `/memory read ID` or `/memory edit ID`.
+Use `/memory pin ID` or `/memory unpin ID` to change what new sessions receive.
+`/memory forget ID` deletes the file. Text already in a conversation stays there.
+
+**`/memory off`** — Stop learning, recall and the Memory tool. `/memory on` restores them.
+The setting persists in your config. See [Memory](configuration.md#memory) for costs and data sharing.
+
 **`/compact`** — Summarize and shrink the conversation immediately. wizolt keeps
 long sessions within budget on its own, but `/compact` trims on demand.
 

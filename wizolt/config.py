@@ -402,10 +402,63 @@ class SubagentDefaults:
     api: str = ""
 
 
+@dataclass(frozen=True)
+class MemoryConfig:
+    enabled: bool = True
+    provider: str = ""
+    model: str = ""
+    api: str = ""
+    reasoning: str = ""
+    every_turns: int = 5
+    idle_seconds: int = 120
+    pinned_tokens: int = 1000
+    recall_tokens: int = 1000
+    recall_limit: int = 3
+    systemone_provider: str = ""
+    systemone_model: str = ""
+    systemone_threshold: float = 0.8
+
+    @classmethod
+    def parse(cls, data: Json, providers: dict[str, ProviderConfig], active: str, policy: ProviderPolicy) -> MemoryConfig:
+        defaults = cls()
+        limits = {}
+        for key in ("every_turns", "idle_seconds", "pinned_tokens", "recall_tokens", "recall_limit"):
+            limits[key] = Config.int(data, key, getattr(defaults, key))
+            if limits[key] <= 0:
+                raise ConfigError(f"memory.{key} must be positive")
+        threshold = Config.float(data, "systemone_threshold", defaults.systemone_threshold)
+        if threshold is None or not 0 <= threshold <= 1:
+            raise ConfigError("memory.systemone_threshold must be between 0 and 1")
+        result = cls(
+            enabled=Config.bool(data, "enabled", True),
+            systemone_threshold=threshold,
+            **limits,
+            provider=Config.str(data, "provider"),
+            model=Config.str(data, "model"),
+            api=Config.str(data, "api"),
+            reasoning=Config.str(data, "reasoning"),
+            systemone_provider=Config.str(data, "systemone_provider"),
+            systemone_model=Config.str(data, "systemone_model"),
+        )
+        for name in (result.provider, result.systemone_provider):
+            if name and name not in providers:
+                raise ConfigError(f"Unknown memory provider: {name}")
+        entry = providers[result.provider or active]
+        if result.api and result.api not in PROVIDER_API_CHOICES:
+            raise ConfigError("Invalid memory.api")
+        if result.reasoning and result.reasoning not in policy.reasoning_values(entry, result.model or entry.model):
+            raise ConfigError("Invalid memory.reasoning")
+        return result
+
+    def route(self, base: ProviderConfig) -> ProviderConfig:
+        return replace(base, model=self.model or base.model, reasoning=self.reasoning or base.reasoning, api=self.api or base.api)
+
+
 @dataclass
 class Config:
     active_provider: str = "default"
     providers: dict[str, ProviderConfig] = field(default_factory=lambda: {"default": ProviderConfig()})
+    memory: MemoryConfig = field(default_factory=MemoryConfig)
     subagent: SubagentDefaults = field(default_factory=SubagentDefaults)
     data_dir: str = UserPaths.DEFAULT_DATA_DIR
     mcp: Json = field(default_factory=dict)
@@ -508,6 +561,7 @@ class Config:
             active_provider=active,
             providers=providers,
             subagent=subagent,
+            memory=MemoryConfig.parse(cls.table(data, "memory"), providers, active, policy),
             data_dir=cls.str(paths, "data_dir", UserPaths.DEFAULT_DATA_DIR),
             mcp=cls.table(data, "mcp"),
             hooks=cls.table(data, "hooks"),
@@ -705,6 +759,9 @@ model = ""
 
 # builtin_tools = [{ type = "web_search" }]   # provider-side tools, passed through verbatim
                                               # entries use the active protocol's documented shape
+
+# [memory]
+# enabled = true               # automatic learning uses extra model tokens
 
 # [runtime]                    # optional overrides (defaults shown)
 # yolo = false

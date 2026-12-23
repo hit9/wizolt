@@ -85,7 +85,9 @@ async def test_script_drives_a_full_turn_and_resumes(tmp_path):
             {"tool_calls": [tool_call("bash-1", "Bash", {"command": "sleep 0.6"})]},
             {"tool_calls": [tool_call("ask-1", "Ask", {"questions": [{"question": "Proceed?", "choices": ["yes", "no"], "previews": ["Apply the fix", "Explain only"], "recommended": 0}, {"question": "Which versions?"}]})]},
             {"content": "fixed it"},
+            {"content": '{"operations":[]}'},
             {"content": "continued"},
+            {"content": '{"operations":[]}'},
         ]
     )
     server = await asyncio.start_server(stub.handle, "127.0.0.1", 0)
@@ -166,7 +168,9 @@ async def test_script_drives_a_full_turn_and_resumes(tmp_path):
         assert completed["model"] == "stub-model" and completed["wire"] == "chat"
         assert completed["usage"] == completed["session_usage"]
         assert completed["usage"]["total_tokens"] == 6
-        assert len(stub.requests) == 3
+        assert len(stub.requests) == 4
+        assert stub.requests[3]["messages"][:-2] == stub.requests[2]["messages"]
+        assert "operations" in stub.requests[3]["messages"][-1]["content"]
         assert any(m.get("content") == task.read_text() for m in stub.requests[0]["messages"])
         assert json.dumps(stub.requests[1]["messages"], ensure_ascii=False).count("先解释原因") == 1
         answers_seen = json.dumps(stub.requests[2]["messages"], ensure_ascii=False)
@@ -182,7 +186,7 @@ async def test_script_drives_a_full_turn_and_resumes(tmp_path):
         assert completed2["usage"]["total_tokens"] == 2 and completed2["session_usage"]["total_tokens"] == 8
         assert await asyncio.wait_for(proc2.wait(), 15) == 0
         await stderr2
-        assert "fixed it" in json.dumps(stub.requests[3])
+        assert "fixed it" in json.dumps(stub.requests[4])
 
         listing = await asyncio.create_subprocess_exec(
             sys.executable, "-m", "wizolt", "sessions", "--json", "--config", str(cfg),
@@ -297,7 +301,7 @@ async def test_run_uses_selected_route_and_preserves_saved_choices(tmp_path):
                 f'key = "stub"\nmodel = "{name}-model"\napi = "{api}"\nstream = false\n'
             )
         data_dir = str(tmp_path / "data")
-        cfg.write_text(f'[paths]\ndata_dir = "{data_dir}"\n' + "".join(entries))
+        cfg.write_text(f'[paths]\ndata_dir = "{data_dir}"\n[memory]\nenabled = false\n' + "".join(entries))
 
         async def run(*args, cwd=tmp_path, expected=0):
             proc = await asyncio.create_subprocess_exec(

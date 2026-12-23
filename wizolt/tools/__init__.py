@@ -7,7 +7,7 @@ from wizolt.tools.ask import AskSpec, AskTool
 from wizolt.tools.base import Tool
 from wizolt.tools.files import Edit, EditApplyResult, EditTool, ReadTool, ViewImageTool
 from wizolt.tools.mcp import MCPTool
-from wizolt.tools.memory import ContextTool, NextHintsTool, NoteTool
+from wizolt.tools.memory import ContextTool, MemoryTool, NextHintsTool, NoteTool
 from wizolt.tools.plugin import PluginTool
 from wizolt.tools.shell import BashTool, JobTool
 from wizolt.tools.skill import SkillTool
@@ -24,6 +24,7 @@ TOOLS: tuple[type[Tool], ...] = (
     BashTool,
     JobTool,
     NoteTool,
+    MemoryTool,
     ContextTool,
     NextHintsTool,
     AskTool,
@@ -54,6 +55,7 @@ __all__ = [
     "EditTool",
     "JobTool",
     "MCPTool",
+    "MemoryTool",
     "NextHintsTool",
     "NoteTool",
     "ReadTool",

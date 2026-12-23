@@ -187,7 +187,7 @@ class ModelToolCall:
 class ModelRequest(Value):
     """One logical model request. Only ``provider``, ``model`` and ``effort`` may change.
 
-    ``purpose`` is ``turn``, ``vision``, ``compaction`` or ``plugin``; ``reason`` refines a turn
+    ``purpose`` is ``turn``, ``vision``, ``memory``, ``compaction`` or ``plugin``; ``reason`` refines a turn
     request (``normal``, ``image_fallback``, ``tool_correction``). Empty routing fields mean the
     configured route. ``tools`` and ``message_count`` describe the request; instruction text is
     edited through ``context.compose``, never here.

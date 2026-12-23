@@ -40,6 +40,7 @@ Every instance field is classified below. Class constants contain policy, not ag
 | `subagent_entries`, `subagents` | The root alone maintains the durable child manifest. Every Session refers to the one runtime group; children do not own a second group or duplicate its manifest. |
 | `mcp`, `skills`, `catalog` | Shared root-owned capabilities; their mutable state describes servers/auth, workspace skill discovery/trust, and provider catalog sync. It contains no per-agent turn state. |
 | `mcp_resource_reads`, `skill_listing` | Local runtime knowledge. MCP document injection and skill announcements must reach each context separately, even when catalogs are shared. A compaction rebuild invalidates this agent's knowledge epoch; resume rebuilds it. |
+| `memory` | Root-only search index, extraction task, usage and idle timer. The durable pending list references accepted positions in this session's transcript. |
 | `shell_hooks`, `mentions`, `agents` | Local runtime handles. Hooks detach the immediate parent's configuration at creation. File completion owns frontend callbacks; instruction references bind this Session. Sharing either resolver was an isolation bug. |
 | `images`, `image_route`, `learned_text_only_routes` | Local runtime asset access and learned route evidence. Image references/files are durable; learned provider rejection evidence is rebuilt. |
 | `jobs`, `job_counter` | Local runtime process registry; temporary log paths are randomized. Processes/output threads are settled by lifecycle shutdown. They are not recoverable snapshot state. |
@@ -50,7 +51,7 @@ Every instance field is classified below. Class constants contain policy, not ag
 | `_lease`, `_lease_borrowed`, `_ownership_released`, `_active_runs` | The capability is shared within the family; borrow/release/run accounting is local. A child cannot release its owner's lease. |
 
 `AgentState` has durable `goal`, `plan`, `known`, `check`, `summary`, `name`, `name_source`,
-`compaction_count`, `round_count`, `last_turn_status`, `last_turn_error`, `context_factor` and
+`compaction_count`, `round_count`, `memory_pending`, `last_turn_status`, `last_turn_error`, `context_factor` and
 `context_factor_for` (the estimate calibration, keyed by wire api/model). The remaining fields
 are local runtime state: `context_percent`, `context_tokens`, `turn_step`, `turn_messages`,
 `current_model_call_started_at`, `manual_model_retry_requested`, `model_retry_count`,

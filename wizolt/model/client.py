@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
 
 from wizolt.agent.hooks import UiHooks
-from wizolt.agent.prompts import COMPACTION_REQUEST_EVENT
+from wizolt.agent.prompts import COMPACTION_REQUEST_EVENT, MEMORY_REQUEST_EVENT
 
 # Aliased because the module name `anthropic` shadows the third-party SDK package of the same
 # name imported inside function bodies.
@@ -161,6 +161,7 @@ class ModelClient:
         # The effective model the last compaction summary ran on; "" when the last compaction fell
         # back to deterministic trimming or never ran. Recorded on the HistorySegment by callers.
         self.last_compaction_model = ""
+        self.sent_provider: ProviderConfig | None = None
         self.last_turn_route: tuple[str, str] | None = None
         # model.request bookkeeping: the last logical request's ID, the one a manual retry replaces,
         # and whether a response-replacing plugin currently owns what the user sees.
@@ -267,7 +268,9 @@ class ModelClient:
             (
                 index
                 for index, message in enumerate(messages)
-                if message.get("role") == "user" and not ImageInputs.is_tool_observation(message) and message.get(SESSION_EVENT_KEY) != COMPACTION_REQUEST_EVENT
+                if message.get("role") == "user"
+                and not ImageInputs.is_tool_observation(message)
+                and message.get(SESSION_EVENT_KEY) not in (COMPACTION_REQUEST_EVENT, MEMORY_REQUEST_EVENT, "memory_recall")
             ),
             default=-1,
         )
@@ -347,6 +350,7 @@ class ModelClient:
         inside the boundary and reuse the transformed request; a manual retry starts a new
         logical request linked to the one it replaces through ``retry_of``.
         """
+        self.sent_provider = None
         if missing := self.session.missing_config():
             raise ModelError("missing config: " + ", ".join(missing))
         tools = tools if tools is not None else Tool.resolved_schemas(self.session)
@@ -419,7 +423,9 @@ class ModelClient:
                 # meant is decided by the attempt's own claim, not by this flag.
                 state.manual_model_retry_requested = False
                 try:
-                    return await self._attempt_request(messages, tools, provider)
+                    result = await self._attempt_request(messages, tools, provider)
+                    self.sent_provider = route
+                    return result
                 except ModelError as error:
                     retryable = resilience.retryable_error(error)
                     if attempt >= MODEL_REQUEST_RETRIES or not retryable:
@@ -572,6 +578,10 @@ class ModelClient:
         prefix deliberately, and blending the two would hide whether that worked. A vision
         observation joins the main totals but must not overwrite the main counter's last-request
         ctx/cache snapshot the status bar reads."""
+        if billing == Billing.MEMORY:
+            if self.session.memory is not None:
+                self.session.memory.usage.add(usage, self.session.request_token_budget())
+            return
         counter = self.session.compaction_usage if billing == Billing.COMPACTION else self.session.usage
         counter.add(usage, self.session.request_token_budget(), touch_last=billing != Billing.VISION)
         # Only a main request pairs with the turn estimate the status anchor holds; a summary or

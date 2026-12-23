@@ -320,6 +320,7 @@ class SessionSnapshotCodec:
             "context_factor": state.context_factor,
             "context_factor_for": state.context_factor_for,
             "round_count": state.round_count,
+            "memory_pending": state.memory_pending,
             "last_turn_status": state.last_turn_status,
             "last_turn_error": state.last_turn_error,
             "turn_elapsed": state.elapsed,

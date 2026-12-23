@@ -74,6 +74,10 @@ change your system ask for confirmation unless `--yolo` or `/yolo` is active.
     refuses it without sending anything; oversized input reports the limit so you can split it.
     You can inspect the exact input before approving it. The same jobs are visible through `/ps`.
     Jobs belong to their creating agent; exiting wizolt stops them, and resume does not restart them.
+* - **`Memory`**
+  - Finds saved preferences and project decisions across sessions. Ask the main agent to
+    remember, update or forget a fact. You can review the files with `/memory`.
+    See [Memory](configuration.md#memory) for automatic learning and its cost.
 * - **`Note`**
   - Keeps the task's goal, plan, success check and learned facts in the conversation.
     Each agent has its own notes and plan. It does not change your project files.

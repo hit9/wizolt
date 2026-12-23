@@ -13,6 +13,7 @@ at any time with `/config`.
 | Connect a model | [Providers](#providers): URL, key and model |
 | Change colors or input symbols | [Appearance](appearance.md): `/theme` |
 | Adjust limits and session retention | [Runtime](#runtime) |
+| Manage what wizolt remembers | [Memory](#memory) |
 | Use another model for summaries | [Compaction model](#compaction-model) |
 | Add external tools | [MCP](mcp.md) |
 | Run a formatter automatically | [Hooks](hooks.md#configuring-hooks) |
@@ -229,6 +230,88 @@ Images normally go to the active model. When it is known to be text-only, or rej
 request, this provider describes the image and the active model receives the description.
 `ViewImage` uses the same fallback. Each description costs one extra model request.
 Without a vision provider, an incompatible model reports its own error.
+
+## Memory
+
+Memory is on by default. Ask wizolt to “remember that we run tests with uv” or
+“remember across projects that I prefer short answers.” Use `/memory` to check
+what it saved. Linked Git worktrees share project memories. Global preferences
+apply everywhere. Only the main agent uses memory.
+
+**Automatic learning costs extra model tokens**, including in scripted sessions.
+To turn it off, run `/memory off` or set the following in `config.toml`.
+
+```toml
+[memory]
+enabled = false
+```
+
+Disabling memory stops new searches, saves and extraction requests. It leaves saved
+files and conversation history intact. Review the files before sharing your data
+directory. They can contain sensitive text. Keep credentials out of memory.
+
+### What gets sent
+
+After five completed turns or two minutes of inactivity, wizolt asks the current
+model to extract durable facts in the background. Compaction and exit also trigger
+a check for pending turns. On exit wizolt allows up to four seconds for extraction.
+Check `/status` for pending turns, errors and extraction usage.
+
+The default request reuses the conversation prefix when possible, including tool
+history. Your provider may discount cached tokens. To send a smaller request to
+a different model, set `provider` and/or `model` under `[memory]`. That model receives
+a bounded excerpt of recent unprocessed turns with tool names and outcomes.
+Both modes can include summaries of existing automatic memories.
+
+For each input, wizolt searches locally and sends up to three matching facts to
+the conversation model. Pinned facts get separate space in a new session. If
+the index is still loading, an early message can skip recall. You can always ask
+the agent to search. Current instructions take precedence over remembered facts.
+
+### Settings
+
+All keys below belong under `[memory]`. Omit any you do not need.
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `enabled` | `true` | Enable learning, recall and the Memory tool |
+| `every_turns` | `5` | Completed turns between extraction attempts |
+| `idle_seconds` | `120` | Idle time before trying a smaller batch |
+| `provider`, `model`, `api`, `reasoning` | Inherit | Override extraction settings using [provider](#providers) names and options |
+| `pinned_tokens` | `1000` | Approximate budget for pinned text |
+| `recall_tokens` | `1000` | Approximate budget for matches per input |
+| `recall_limit` | `3` | Maximum number of matches per input |
+| `systemone_provider` | Empty | Optional provider for relevance scoring |
+| `systemone_model` | Provider model | Override the scoring model |
+| `systemone_threshold` | `0.8` | Minimum relevance score, from 0 to 1 |
+
+Local BM25 search needs no account. To filter its results with a System One
+service such as Jev, configure a dedicated provider with the **full HTTPS decision
+endpoint** and set `decision` in [secrets.toml](#api-keys). This sends up to 2,000
+characters of your input and up to 16 candidate summaries to that service.
+The extra call can add up to two seconds and may incur a charge. When the
+service fails, wizolt skips dynamic matches for that input.
+
+```toml
+[provider.decision]
+url = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone"
+model = "decision-model"
+
+[memory]
+systemone_provider = "decision"
+```
+
+The example uses [Alibaba Cloud Token Plan](https://help.aliyun.com/zh/model-studio/token-plan-decision-model).
+For [TypeSafe](https://api.typesafe.ai/docs), use `https://api.typesafe.ai/v1/systemone`
+and a Jev model name from your account's `/v1/models` list.
+
+### Local files
+
+Each memory lives in `<data_dir>/memory/ID.md` (normally `~/.wizolt/memory/`).
+Use [the memory commands](commands.md#managing-the-session) or edit the Markdown
+body directly, leaving the header in place. Manually saved and edited entries are
+protected from automatic updates. Files remain until deleted. Use `AGENTS.md`
+for rules that must always apply.
 
 ## Hooks
 

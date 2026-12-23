@@ -140,6 +140,8 @@ class StatusSnapshot:
             parts=tuple(loop.agent.context.breakdown(session.system_prompt)),
         )
         usage = [Section("All requests", usage_rows(session.usage), numeric=True)]
+        if session.memory and session.memory.usage.calls:
+            usage.append(Section("Memory extraction", usage_rows(session.memory.usage), numeric=True))
         if session.compaction_usage.calls:
             # Summaries may run on another entry, priced apart; name the model they ran on. Their
             # cache rows are the only evidence that a summary rode the conversation's cached prefix.
@@ -204,8 +206,15 @@ def activity_rows(loop: CommandLoop) -> tuple[Row, ...]:
     ]
     # Messages always show; the rest only once there is something to count.
     rows = [Row(label, str(value)) for label, value in counts if value or label == "messages"]
-    # Group rows count every agent sharing this session's group, not just the selected one; an
-    # agent working alone has only its subagent allowance to show.
+    if memory := session.memory:
+        status = "extracting" if memory.running else "ready" if memory.ready else "indexing"
+        rows.append(Row("memory", memory.error or status))
+        rows.append(Row("pending turns", str(len(session.state.memory_pending))))
+        if memory.last:
+            rows.append(Row("last extraction", memory.last))
+        if memory.store.invalid:
+            rows.append(Row("invalid memories", str(memory.store.invalid)))
+    # Group rows count every agent sharing this session's group.
     group = session.subagents
     if group is not None:
         counts = group.counts
@@ -569,6 +578,8 @@ class StatusView:
             session.usage.calls,
             session.usage.last_prompt_tokens,
             session.compaction_usage.calls,
+            len(session.state.memory_pending),
+            (session.memory.ready, session.memory.running, session.memory.last, session.memory.error, session.memory.usage.calls) if session.memory else None,
             session.context_epoch,
             session.state.context_tokens,
             session.state.last_turn_status,

@@ -190,6 +190,67 @@ async def catalog_command(loop: CommandLoop, args: str) -> str:
     return catalog_status(loop.session)
 
 
+async def memory_command(loop: CommandLoop, args: str) -> str:
+    from wizolt.agent.memory import SessionMemory
+    from wizolt.base import ToolError
+    from wizolt.config import ConfigFile
+    from wizolt.memory import Fact
+
+    session = loop.session
+    if not session.listed:
+        return "Manage memory in the main session."
+    action, _, arg = args.strip().partition(" ")
+    memory = session.memory
+    try:
+        if action in ("on", "off") and not arg:
+            enabled = action == "on"
+            if session.config.path:
+                await run_blocking(lambda: ConfigFile.set_ui_value(session.config.path, ("memory",), "enabled", enabled))
+            session.config.memory = replace(session.config.memory, enabled=enabled)
+            if enabled and memory is None:
+                session.memory = SessionMemory(session)
+                session.memory.start()
+            elif not enabled and memory is not None:
+                memory.enabled = False
+                if memory.task and memory.running:
+                    memory.task.cancel()
+                    await asyncio.gather(memory.task, return_exceptions=True)
+                await memory.close()
+                session.memory = None
+                session.state.memory_pending = []
+                await session.save_snapshot()
+            return "Memory on. Automatic extraction uses extra tokens." if enabled else "Memory off. Existing files and conversation history are unchanged."
+        if memory is None:
+            return "Memory off. Use /memory on to enable."
+        store = memory.store
+        if action in ("", "list", "search"):
+            facts = await run_blocking(lambda: store.list(arg))
+            rows = [f"{'*' if f.pinned else '-'} {f.id}  {'global' if f.project == 'global' else 'project'}  {f.summary}" for f in facts]
+            return "\n".join([f"Memory · {store.root}", *rows, "/memory search TEXT | read, edit, pin, unpin, forget ID | off"])
+        if action not in ("read", "pin", "unpin", "forget", "edit") or not arg:
+            return "Usage: /memory [list | search TEXT | read/edit/pin/unpin/forget ID | on/off]"
+        old = await run_blocking(lambda: store.get(arg))
+        if action == "read":
+            return old.markdown()
+        if action == "forget":
+            await run_blocking(lambda: store.forget(old))
+            return "Forgot " + arg
+        if action == "edit":
+            tui = loop.presentation.tui
+            if tui is None:
+                return "Edit " + str(store.path(arg))
+            changed = await tui.edit_text(old.markdown())
+            if not changed or changed == old.markdown():
+                return "Unchanged"
+            updated = Fact.parse(arg, changed)
+        else:
+            updated = replace(old, pinned=action == "pin")
+        await run_blocking(lambda: store.save(replace(updated, source="manual"), old))
+        return "Updated " + arg + ". Pinned context refreshes in a new session."
+    except (OSError, ConfigError, TypeError, ToolError, ValueError) as exc:
+        return "Memory error: " + str(exc)
+
+
 SKILLS_USAGE = "Usage: /skills [list|reload|trust|untrust]"
 
 
@@ -575,6 +636,8 @@ async def compact(loop: CommandLoop, args: str) -> str | LogBlock | None:
     pre = await compactor.fire_hooks("PreCompact", "manual")
     if pre.blocked:
         return f"Compaction blocked: {pre.reason}"
+    if loop.session.memory:
+        loop.session.memory.flush()
     await loop.agent.context.background_history.cancel()
     fallback = False
     fallback_error = ""
@@ -827,6 +890,7 @@ COMMANDS: tuple[Command, ...] = (
     Command("/ps", ps_command, queue_safe=True, render="answer"),
     Command("/skills", skills_command, queue_safe=True, render="answer"),
     Command("/config", config, queue_safe=True),
+    Command("/memory", memory_command, description="Browse and manage long-term memory"),
     Command("/compact", compact),
     Command("/provider", provider),
     Command("/model", model),

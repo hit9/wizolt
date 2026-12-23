@@ -600,7 +600,8 @@ async def test_ctrl_c_cancels_compaction_and_allows_the_next_turn(tmp_path, monk
                 closed.set()
         return {"role": "assistant", "content": "next answer"}, [], "next answer"
 
-    monkeypatch.setattr(command_loop.agent.model, "api_request", request)
+    # The shutdown flush owns a second client on this same transport.
+    monkeypatch.setattr(type(command_loop.agent.model), "api_request", staticmethod(request))
     emitted = []
     monkeypatch.setattr(command_loop.presentation, "emit_turn", emitted.append)
     work = asyncio.create_task(runtime.dispatch("/compact") if manual else runtime.run_agent_turn("continue"))

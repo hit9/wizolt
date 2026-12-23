@@ -134,6 +134,7 @@ class CommandCompleter(Completer):
             ("/api ", lambda: PROVIDER_API_CHOICES),
             ("/strict ", lambda: ("on", "off")),
             ("/compact ", lambda: ("log",)),
+            ("/memory ", lambda: ("list", "search", "read", "edit", "pin", "unpin", "forget", "on", "off")),
         ):
             if text.startswith(command):
                 yield from self.matches(values(), text[len(command) :])

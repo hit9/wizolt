@@ -134,6 +134,12 @@ def bootstrap_features(session: Session) -> None:
 
         # Parsed here, not lazily: a malformed guard must stop startup, not silently never run.
         session.shell_hooks = ShellHooks(HookCommand.parse_table(session.config.hooks), Workspace(session.cwd).root)
+    if not session.config.memory.enabled:
+        session.state.memory_pending = []
+    if session.listed and session.memory is None and session.config.memory.enabled:
+        from wizolt.agent.memory import SessionMemory
+
+        session.memory = SessionMemory(session)
     if session.mentions is None:
         from wizolt.mentions import FileMentions  # local import: mentions is built on top of session
 

@@ -128,9 +128,9 @@ def test_strict_tools_off_path_emits_non_strict_schema():
 
 
 def test_model_facing_tool_schemas_stay_concise():
-    rendered_chars = sum(len(json.dumps(tool.schema(False)["function"], ensure_ascii=False)) for tool in TOOL_REGISTRY.values())
-
-    assert rendered_chars < 18_500
+    sizes = {name: len(json.dumps(tool.schema(False)["function"], ensure_ascii=False)) for name, tool in TOOL_REGISTRY.items()}
+    assert sizes.pop("Memory") < 800
+    assert sum(sizes.values()) < 18_500
 
 
 def test_strict_tools_gating_and_beta_routing():

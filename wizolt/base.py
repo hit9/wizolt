@@ -49,6 +49,7 @@ class Billing(str, Enum):
     MAIN = "main"
     COMPACTION = "compaction"
     VISION = "vision"
+    MEMORY = "memory"
 
 
 HTTP_USER_AGENT = "wizolt/" + __version__

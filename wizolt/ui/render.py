@@ -2760,6 +2760,12 @@ class StatusBar:
         # keeps the notice: "compacting" while the speculative request runs, "compaction ready"
         # from a prepared candidate until the next request applies or drops it.
         notice = "compacting" if self.compacting else "compaction ready" if self.compaction_ready else ""
+        memory = self.session.memory
+        if not notice and memory and memory.enabled:
+            if memory.running:
+                notice = "memory"
+            elif not self.running and time.monotonic() < memory.notice_until and (not self.session.subagents or self.session.subagents.counts.total == 1):
+                notice = "Memory on · extra tokens · /memory off" if columns >= 80 else "Memory on · extra tokens"
         width = max(0, columns - 1)
         available = max(0, width - len(notice) - bool(notice))
         bar: StyleAndTextTuples = list(self.layout.render("statusbar", self.values(), max(1, available), Theme.bar_styles))

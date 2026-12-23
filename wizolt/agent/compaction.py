@@ -111,6 +111,8 @@ class BackgroundHistory:
         compacted, keep = compactor.parts()
         if not compacted:
             return False
+        if session.memory:
+            session.memory.flush()
         baseline, compacted, keep = copy.deepcopy((session.messages, compacted, keep))
         request = copy.deepcopy(compactor.request(compacted, live_turn=turn))
         flat = "" if request else compactor.input(compacted)
@@ -202,6 +204,8 @@ class Compactor:
         if pre.blocked:
             # Sending the same over-budget request is not a recovery from a blocked compaction.
             raise WizoltError(f"Compaction blocked: {pre.reason}")
+        if self.ctx.session.memory:
+            self.ctx.session.memory.flush()
         on_compaction = self.ctx.hooks.on_compaction
         if on_compaction is not None:
             on_compaction(True, "")
@@ -612,7 +616,8 @@ class Compactor:
         start = self.keep_start(messages, recent)
         if start <= index:
             return messages[:start], messages[start:]
-        return messages[:index] + messages[index + 1 : start], [messages[index], *messages[start:]]
+        first = self.safe_cut(messages, index)
+        return messages[:first] + messages[index + 1 : start], [*messages[first : index + 1], *messages[start:]]
 
     def keep_start(self, messages: list[Json], recent: int | None) -> int:
         """Where the kept tail begins: at most `recent` messages, and at most a quarter of the
@@ -641,6 +646,9 @@ class Compactor:
                 cut -= 1
             if cut > 0 and messages[cut - 1].get("role") == "assistant" and messages[cut - 1].get("tool_calls"):
                 cut -= 1
+        # Keep the original recall and input together across compaction.
+        while cut and messages[cut - 1].get(SESSION_EVENT_KEY) == "memory_recall":
+            cut -= 1
         return cut
 
     def turn_parts(self, messages: list[Json], recent: int | None = None) -> tuple[list[Json], list[Json]]:

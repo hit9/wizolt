@@ -72,6 +72,7 @@ __all__ = [
 ]
 
 if TYPE_CHECKING:
+    from wizolt.agent.memory import SessionMemory
     from wizolt.agent.subagents import Subagents
     from wizolt.agentsmd import AgentsMentions
     from wizolt.mcp import MCPManager
@@ -161,6 +162,7 @@ class Session:
     plugins: SessionPlugins | None = None
     skill_listing: SkillListing | None = None  # runtime; what the model has been told about skills
     shell_hooks: ShellHooks | None = None  # runtime handle; the user's hooks in force for this session
+    memory: SessionMemory | None = None
     mentions: FileMentions | None = None  # runtime handle; holds the cached @file: path list
     agents: AgentsMentions | None = None  # runtime handle; resolves @agents.md: references
     images: ImageInputs = field(init=False, repr=False)

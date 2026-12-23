@@ -100,6 +100,8 @@ class CommandLoop:
         # remainder here lets the loop use non-blocking os.read() without losing a following line.
         self._stdin_buffer = bytearray()
         if self.interactive_input:
+            if self.session.memory:
+                self.session.memory.show_notice = True
             # Keyboard recall is a user convenience, never model context. Main keeps the
             # cross-session/project history; children must not read or append that shared file.
             history_path = (

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import ClassVar, cast
 
-from wizolt.base import Json, ToolError
+from wizolt.base import Json, ToolError, run_blocking
 from wizolt.session import AgentState, PlanItem
 from wizolt.tools.base import Tool
 
@@ -245,3 +245,69 @@ class NextHintsTool(Tool):
             if items:
                 return ["inputs: " + ", ".join(f'"{item}"' for item in items)]
         return ["{}"]
+
+
+class MemoryTool(Tool):
+    NAME = "Memory"
+    DESCRIPTION = (
+        "Long-term facts across sessions. Use search(query), list or read(id) for past context. "
+        "Only when explicitly asked to remember, save(summary, content, optional keywords, scope and pinned). "
+        "Use id to replace, forget(id) to delete on request. Default project scope. Never store secrets."
+    )
+    MUTATES = True
+    STORES_RESULT = False
+
+    @classmethod
+    def params_schema(cls) -> Json:
+        return cls.object_schema(
+            {
+                "action": {"type": "string", "enum": ["list", "search", "read", "save", "forget"]},
+                "id": {"type": "string"},
+                "query": {"type": "string"},
+                "summary": {"type": "string"},
+                "content": {"type": "string"},
+                "keywords": {"type": "string"},
+                "scope": {"type": "string", "enum": ["global", "project"]},
+                "pinned": {"type": "boolean"},
+            },
+            ["action"],
+        )
+
+    def needs_confirmation(self) -> bool:
+        return self.single_dict_arg("Memory requires an action").get("action") not in ("search", "read", "list")
+
+    async def call(self) -> str:
+        return await run_blocking(self.execute)
+
+    def execute(self) -> str:
+        data = {k: v for k, v in self.single_dict_arg("Memory requires an action").items() if v is not None}
+        runtime = self.session.memory
+        if runtime is None or not runtime.enabled:
+            raise ToolError("Memory is disabled")
+        store = runtime.store
+        action = data.get("action")
+        name = str(data.get("id", ""))
+        try:
+            if action in ("list", "search"):
+                query = str(data.get("query", "")).strip() if action == "search" else ""
+                if action == "search" and not query:
+                    raise ToolError("Memory search needs a query")
+                return json.dumps(
+                    [
+                        {"id": m.id, "summary": m.summary, "pinned": m.pinned, "scope": "global" if m.project == "global" else "project"}
+                        for m in store.list(query, 20)
+                    ],
+                    ensure_ascii=False,
+                )
+            if action == "read":
+                return store.get(name).markdown()
+            if action == "forget":
+                store.forget(store.get(name))
+                return "Forgot " + name
+            if action == "save":
+                previous = store.get(name) if name else None
+                saved = store.remember(data, self.session.uid, previous=previous)
+                return "Saved " + saved.id
+        except (OSError, ValueError, TypeError) as exc:
+            raise ToolError(str(exc)) from exc
+        raise ToolError("Unknown Memory action")

@@ -87,6 +87,8 @@ class AgentState:
     turn_step: int = 0
     turn_messages: int = 0
     round_count: int = 0
+    # Transcript positions per completed turn. No second copy of conversation text.
+    memory_pending: list[list[int]] = field(default_factory=list)
     current_model_call_started_at: float = 0.0
     manual_model_retry_requested: bool = False
     model_retry_count: int = 0

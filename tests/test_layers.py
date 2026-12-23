@@ -58,6 +58,7 @@ LAYERS = {
     "wizolt.sdk": 10,
     "wizolt.shellhooks": 6,
     "wizolt.mentions": 6,
+    "wizolt.memory": 6,
     "wizolt.agentsmd": 6,
     "wizolt.agent.history": 6,
     "wizolt.session": 7,

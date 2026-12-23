@@ -192,6 +192,8 @@ class Agent:
             await self.start_session()
             if self.session.plugins is not None:
                 await self.session.plugins.start_turn()
+            if self.session.memory:
+                self.session.memory.idle(active=True)
             answer = await self._run_turn(user_input)
             self.session.state.last_turn_status = "completed"
             return answer
@@ -208,6 +210,8 @@ class Agent:
             self.session.state.last_turn_error = str(error)
             raise
         finally:
+            if self.session.memory:
+                self.session.memory.idle()
             self.session.state.turn_elapsed = self.session.state.elapsed
             self.session.state.turn_started_at = 0.0
             group = self.session.subagents
@@ -241,6 +245,8 @@ class Agent:
         self.session.ensure_ownership()
         self._session_ended = False
         self._session_started = True
+        if self.session.memory:
+            self.session.memory.start()
         if self.session.plugins is not None:
             await self.session.plugins.load()
             await self.session.plugins.emit("session.started", reason="resume" if self.session.resumed else "startup")
@@ -252,6 +258,8 @@ class Agent:
         if not self._session_started or self._session_ended:
             return
         self._session_ended = True
+        if self.session.memory:
+            await self.session.memory.close()
         try:
             await self.fire_hooks(SESSION_END, {"reason": reason})
         finally:
@@ -282,7 +290,27 @@ class Agent:
         if ImageInputs.input_refs(model_message):
             # The opening attachment is a current image occurrence for the first request of the turn.
             self._current_image_messages.append(model_message)
-        turn_messages = [model_message, *await self.admit_input(admitted_text), *await self.skill_announcement()]
+        expansions = await self.admit_input(admitted_text)
+        memory = self.session.memory
+        recalled = await memory.recall(admitted_text, []) if memory and origin == "user" else []
+        turn_messages = [*recalled, model_message, *expansions, *await self.skill_announcement()]
+        transcript_start = len(self.session.transcript_messages)
+
+        def learn(request: PreparedRequest) -> None:
+            if memory and origin == "user" and (route := getattr(self.model, "sent_provider", None)):
+                # The last assistant message is output, so append it to the
+                # request that produced it. A terminal tools batch has no such tail.
+                final = self.session.messages[-1]
+                prefix = [*request.messages, final] if final.get("role") == "assistant" and not final.get("tool_calls") else []
+                # Resume history includes refused follow-ups and original (pre-rewrite) text.
+                # Only a user message that also reached the model can go to another provider.
+                admitted = {ImageInputs.label_text(m) for m in turn_messages if m.get("role") == "user" and not m.get(SESSION_EVENT_KEY)}
+                transcript = self.session.transcript_messages
+                positions = [
+                    i for i in range(transcript_start, len(transcript)) if transcript[i].get("role") != "user" or transcript[i].get("content") in admitted
+                ]
+                memory.completed(positions, prefix, request.tools, route)
+
         self.session.clear_quick_hints()  # an admitted turn invalidates the previous turn's offers
         self.session.state.round_count += 1
         self.session.state.turn_step = 0
@@ -336,6 +364,7 @@ class Agent:
                     # way; callers that used to print the return value themselves no longer do.
                     (self.final_output_fn or self.output_fn)(answer)
                     self.finish_turn(turn_messages, transcript_messages, self.assistant_turn_message(assistant, [], answer))
+                    learn(accepted)
                     return answer
                 if self.terminal_next_hints(tool_calls):
                     answer = await self.finish_with_next_hints(
@@ -347,6 +376,7 @@ class Agent:
                         transcript_messages=transcript_messages,
                     )
                     if answer is not None:
+                        learn(accepted)
                         return answer
                     # The batch produced neither text nor hints (every call failed). Its error
                     # results are already in the turn history; continue so the model reads them
@@ -734,6 +764,10 @@ class Agent:
                         admission["reported"] = True
                     continue
                 pending_message = admission["message"]
+                if self.session.memory and item.origin != "child":
+                    if "recall" not in admission:
+                        admission["recall"] = await self.session.memory.recall(str(pending_message["content"]).removeprefix(LIVE_FOLLOWUP_PREFIX), request_turn)
+                    request_turn.extend(admission["recall"])
                 request_turn.append(pending_message)
                 request_turn.extend(admission["mentions"])
                 if ImageInputs.input_refs(pending_message):

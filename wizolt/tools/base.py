@@ -104,6 +104,7 @@ class Tool:
             TOOL_REGISTRY,
             AskTool,
             MCPTool,
+            MemoryTool,
             NextHintsTool,
             SkillTool,
             SubagentTool,
@@ -121,6 +122,7 @@ class Tool:
             tool.session_schema(session, strict) if tool is SubagentTool else tool.schema(strict)
             for tool in TOOL_REGISTRY.values()
             if (not session.tool_names or tool.NAME in session.tool_names)
+            and (tool is not MemoryTool or (session.memory is not None and session.memory.enabled))
             and (tool is not AskTool or session.ask_available)
             and (tool is not SkillTool or has_skills)
             and (tool is not MCPTool or has_mcp)

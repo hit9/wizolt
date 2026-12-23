@@ -119,7 +119,7 @@ def setup(plugin):
 
 `ModelRequest(id, purpose, reason, provider, model, effort, tools, message_count, retry_of)` →
 `ModelResponse(text, tool_calls, provider, model)` or `Refusal`. Match on `purpose`
-(`turn`, `vision`, `compaction`, `plugin`) and `reason` (`normal`, `image_fallback`,
+(`turn`, `vision`, `memory`, `compaction`, `plugin`) and `reason` (`normal`, `image_fallback`,
 `tool_correction`).
 
 - Only `provider` (a configured entry), `model` and `effort` may change, for this request only.
