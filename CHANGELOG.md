@@ -2,7 +2,11 @@
 
 ## Unreleased
 
+## 0.85.1 - 2026-12-23
+
 - System One memory scoring can reuse an existing provider whose HTTPS base URL ends in `/v1`. Set `memory.systemone_model` to choose a decision model without changing chat or extraction. Added configuration examples and offline routing tests.
+
+- Refreshed the [performance reference](https://github.com/hit9/wizolt/blob/v0.85.1/benchmarks/README.md#0851-release-reference) and repeated the replay and plugin measurements. All 12 output digests matched the previous release.
 
 ## 0.85.0 - 2026-12-23
 

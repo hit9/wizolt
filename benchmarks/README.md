@@ -9,6 +9,26 @@ document any retained cost. Update `baselines/` and this README's reference befo
 never accept a regression merely by replacing the baseline. If the environment or workload changed,
 remeasure the previous reference revision too so the comparison remains meaningful.
 
+## 0.85.1 release reference
+
+The [merged reference](baselines/linux-arm64-py314-0.85.1.json) measures `a5793f3e`
+against [0.85.0](baselines/linux-arm64-py314-0.85.0.json) at `ef9d8bd2` on Linux ARM64
+with CPython 3.14.7, the same dependencies and nine samples per timing metric.
+All 12 output digests matched. Two-width replay retained 1,179 fewer bytes.
+
+Thirteen medians rose by more than 10% in the initial comparison. An
+[alternating repeat](results/linux-arm64-py314-0.85.1-repeat.json) on CPUs 2 and 3
+left three above that threshold. An [isolated repeat](results/linux-arm64-py314-0.85.1-isolated.json)
+ran four batches of nine samples per revision with alternating order.
+
+| Workload | Full run | Alternating repeat | Isolated repeat |
+| --- | ---: | ---: | ---: |
+| Append at the 5,000-write replay limit | +14.95% | +15.74% | −1.44% |
+| Sample three plugins 20 times | +17.07% | +10.37% | +0.41% |
+| Invoke a plugin tool 20 times | +15.02% | +32.21% | +3.15% |
+
+These local workloads exclude System One network calls.
+
 ## 0.85.0 release reference
 
 The [merged reference](baselines/linux-arm64-py314-0.85.0.json) measures `ef9d8bd2`
