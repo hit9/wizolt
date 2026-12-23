@@ -254,14 +254,19 @@ directory. They can contain sensitive text. Keep credentials out of memory.
 
 After five completed turns or two minutes of inactivity, wizolt asks the current
 model to extract durable facts in the background. Compaction and exit also trigger
-a check for pending turns. On exit wizolt allows up to four seconds for extraction.
+a check for pending turns. On exit wizolt allows four seconds for extraction.
+A save already in progress finishes before exit. If another session is writing,
+unprocessed turns remain available when you resume.
 Check `/status` for pending turns, errors and extraction usage.
 
 The default request reuses the conversation prefix when possible, including tool
 history. Your provider may discount cached tokens. To send a smaller request to
 a different model, set `provider` and/or `model` under `[memory]`. That model receives
-a bounded excerpt of recent unprocessed turns with tool names and outcomes.
-Both modes can include summaries of existing automatic memories.
+a bounded excerpt of unprocessed turns with tool names and outcomes. The same
+limit applies if a plugin switches extraction to another model. A very long
+turn may be shortened to the opening request and final answer.
+Both modes can include summaries of existing automatic memories. Extraction
+disables tool calls, including provider-side search.
 
 For each input, wizolt searches locally and sends up to three matching facts to
 the conversation model. Pinned facts get separate space in a new session. If

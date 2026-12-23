@@ -4,6 +4,8 @@
 
 - Added default-on long-term memory for project decisions and user preferences. Ask wizolt to remember or forget facts, manage local Markdown files with `/memory`, or use `/memory off` to stop automatic learning and recall. Extraction uses extra model tokens. Includes [configuration guidance](https://wizolt.readthedocs.io/en/latest/configuration.html#memory) and offline tests for provider requests, cache reuse, project isolation and manual edits.
 
+- Memory extraction follows the final model route and disables tool calls. Long turns keep the opening request and final answer. Conflicting edits now report an error, failed batches roll back, and a busy memory directory leaves the work pending for retry. Added regression tests for all three model protocols and cancellation during a save.
+
 - Wizolt now asks for short, direct replies with a bold takeaway for each question in a list. Ordinary answers skip unnecessary code references. Code reviews still include file paths and line numbers.
 
 ## 0.84.2 - 2026-12-19

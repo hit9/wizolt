@@ -149,50 +149,53 @@ class MemoryStore:
         return self.root / (name + ".md")
 
     @contextmanager
-    def writer(self) -> Iterator[None]:
+    def access(self, *, write: bool = False) -> Iterator[None]:
         import fcntl
 
         with self._lock:
             self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
             with (self.root / ".lock").open("a") as handle:
-                fcntl.flock(handle, fcntl.LOCK_EX)
-                self.refresh()
+                # Never strand a shutdown worker behind another session's file lock.
+                try:
+                    fcntl.flock(handle, (fcntl.LOCK_EX if write else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+                except BlockingIOError as exc:
+                    raise ToolError("Memory is busy, retry shortly") from exc
+                self._refresh()
                 yield
 
-    def refresh(self) -> None:
+    def _refresh(self) -> None:
         import sqlite3
 
-        with self._lock:
-            if self._index is None:
-                self.project = project_id(self.cwd)
-                db = sqlite3.connect(":memory:", check_same_thread=False)
-                db.execute("CREATE VIRTUAL TABLE facts USING fts5(id UNINDEXED,summary,keywords,body)")
-                self._index = db
-            current = {}
-            self.invalid = 0
-            for file in self.root.glob("*.md"):
-                if not ID.fullmatch(file.stem) or file.is_symlink() or not file.is_file():
-                    continue
-                try:
-                    stat = file.stat()
-                    key = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
-                    if key != self._stats.get(file.stem):
-                        if stat.st_size > MAX_FILE:
-                            raise ValueError
-                        fact = Fact.parse(file.stem, file.read_text(encoding="utf-8"))
-                        if fact.project not in (self.project, "global"):
-                            if self._facts.pop(file.stem, None):
-                                self._index.execute("DELETE FROM facts WHERE id=?", (file.stem,))
-                        else:
-                            self._put(fact)
-                    current[file.stem] = key
-                except (OSError, ValueError, TypeError, RecursionError):
-                    self.invalid += 1
-            for name in self._facts.keys() - current.keys():
-                del self._facts[name]
-                self._index.execute("DELETE FROM facts WHERE id=?", (name,))
-            self._stats = current
-            self._index.commit()
+        if self._index is None:
+            self.project = project_id(self.cwd)
+            db = sqlite3.connect(":memory:", check_same_thread=False)
+            db.execute("CREATE VIRTUAL TABLE facts USING fts5(id UNINDEXED,summary,keywords,body)")
+            self._index = db
+        current = {}
+        self.invalid = 0
+        for file in self.root.glob("*.md"):
+            if not ID.fullmatch(file.stem) or file.is_symlink() or not file.is_file():
+                continue
+            try:
+                stat = file.stat()
+                key = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+                if key != self._stats.get(file.stem):
+                    if stat.st_size > MAX_FILE:
+                        raise ValueError
+                    fact = Fact.parse(file.stem, file.read_text(encoding="utf-8"))
+                    if fact.project not in (self.project, "global"):
+                        if self._facts.pop(file.stem, None):
+                            self._index.execute("DELETE FROM facts WHERE id=?", (file.stem,))
+                    else:
+                        self._put(fact)
+                current[file.stem] = key
+            except (OSError, ValueError, TypeError, RecursionError):
+                self.invalid += 1
+        for name in self._facts.keys() - current.keys():
+            del self._facts[name]
+            self._index.execute("DELETE FROM facts WHERE id=?", (name,))
+        self._stats = current
+        self._index.commit()
 
     def _put(self, fact: Fact) -> None:
         assert self._index is not None
@@ -202,8 +205,9 @@ class MemoryStore:
         self._facts[fact.id] = fact
 
     def list(self, query: str = "", limit: int = 100, *, automatic: bool = False) -> list[Fact]:
-        with self._lock:
-            self.refresh()
+        with self.access():
+            if limit == 0:
+                return []
             if not query:
                 ordered = sorted(self._facts.values(), key=lambda f: (f.pinned, f.source != "auto", f.updated_at, f.id), reverse=True)
                 return ordered if limit < 0 else ordered[:limit]
@@ -219,58 +223,97 @@ class MemoryStore:
 
     def recall(self, text: str, pins: list[Fact], limit: int) -> tuple[list[Fact], list[Fact]]:
         with self._lock:
-            if text.strip():
-                results = self.list(text, limit, automatic=True)
-            else:
-                self.refresh()
-                results = []
+            results = self.list(text, limit if text.strip() else 0, automatic=True)
             # After compaction, only reintroduce pins that still exist unchanged.
             return results, [f for f in pins if self._facts.get(f.id) == f]
 
     def get(self, name: str) -> Fact:
-        with self._lock:
-            self.refresh()
+        with self.access():
             if name not in self._facts:
                 raise ToolError("Unknown memory ID")
             return self._facts[name]
 
     def save(self, fact: Fact, previous: Fact | None = None) -> Fact:
-        with self.writer():
-            file = self.path(fact.id)
-            old = self._facts.get(fact.id)
-            if old != previous or (old is None and os.path.lexists(file)):
-                raise ToolError("Memory changed or ID unavailable")
-            if fact.project not in ("global", self.project) or (old and old.project != fact.project):
-                raise ToolError("Invalid memory scope")
-            fact = replace(fact, created_at=old.created_at if old else now(), updated_at=now())
-            fact.validate()
-            for existing in self._facts.values():
-                if existing.id != fact.id and existing.project == fact.project and existing.content == fact.content:
-                    if fact.source == "manual" and existing.source == "auto" and not old:
-                        file = self.path(existing.id)
-                        fact = replace(fact, id=existing.id, created_at=existing.created_at)
-                        break
-                    return existing
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.root, delete=False) as tmp:
-                temp = Path(tmp.name)
-                try:
-                    tmp.write(fact.markdown())
-                    tmp.flush()
-                    os.replace(temp, file)
-                finally:
-                    temp.unlink(missing_ok=True)
-            self.refresh()
-            return fact
+        return self.commit([(previous, fact)])[0]
 
     def forget(self, previous: Fact) -> None:
-        with self.writer():
-            if self._facts.get(previous.id) != previous:
-                raise ToolError("Memory changed")
-            self.path(previous.id).unlink()
-            self.refresh()
+        self.commit([(previous, None)])
+
+    def commit(self, changes: list[tuple[Fact | None, Fact | None]]) -> list[Fact]:
+        """Check all observed versions under one lock, then publish or roll back the batch."""
+        if not changes:
+            return []
+        with self.access(write=True):
+            saved = []
+            writes: dict[str, Fact | None] = {}
+            contents = {(f.project, f.content): f for f in self._facts.values()}
+            for old, fact in changes:
+                if old and self._facts.get(old.id) != old:
+                    raise ToolError("Memory changed")
+                if old:
+                    contents.pop((old.project, old.content), None)
+                if fact is None:
+                    if not old or old.id in writes:
+                        raise ToolError("Conflicting memory operations")
+                    writes[old.id] = None
+                    continue
+                fact.validate()
+                if fact.project not in ("global", self.project) or (old and (old.project, old.id) != (fact.project, fact.id)):
+                    raise ToolError("Invalid memory scope or ID")
+                if not old and os.path.lexists(self.path(fact.id)):
+                    raise ToolError("Memory ID unavailable")
+                key = (fact.project, fact.content)
+                existing = contents.get(key)
+                if existing and existing.id != fact.id:
+                    if old:
+                        raise ToolError(f"Duplicate content in memory {existing.id}")
+                    if fact.source == "manual" and existing.source == "auto":
+                        old = existing
+                        fact = replace(fact, id=old.id)
+                    else:
+                        saved.append(existing)
+                        continue
+                if fact.id in writes:
+                    raise ToolError("Conflicting memory operations")
+                fact = replace(fact, created_at=old.created_at if old else now(), updated_at=now())
+                writes[fact.id] = contents[key] = fact
+                saved.append(fact)
+            if writes:
+                self._publish(writes)
+            return saved
+
+    def _publish(self, writes: dict[str, Fact | None]) -> None:
+        # Keep staging and backups on the target filesystem. Readers take the
+        # shared side of the same lock, so they cannot see a partial batch.
+        with tempfile.TemporaryDirectory(dir=self.root) as directory:
+            stage = Path(directory)
+            for name, fact in writes.items():
+                if name in self._facts:
+                    os.link(self.path(name), stage / (name + ".old"))
+                if fact:
+                    path = stage / name
+                    path.touch(mode=0o600)
+                    path.write_text(fact.markdown(), encoding="utf-8")
+            published = []
+            try:
+                for name, fact in writes.items():
+                    target = self.path(name)
+                    if fact:
+                        os.replace(stage / name, target)
+                    else:
+                        target.unlink()
+                    published.append(name)
+            except OSError:
+                for name in reversed(published):
+                    if name in self._facts:
+                        os.replace(stage / (name + ".old"), self.path(name))
+                    else:
+                        self.path(name).unlink()
+                raise
 
     def remember(self, data: Json, session_id: str, *, automatic: bool = False, previous: Fact | None = None) -> Fact:
-        self.refresh()
+        if not self.project:
+            self.project = project_id(self.cwd)
         return self.save(self.prepare(data, session_id, automatic=automatic, previous=previous), previous)
 
     def prepare(self, data: Json, session_id: str, *, automatic: bool, previous: Fact | None) -> Fact:

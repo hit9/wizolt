@@ -333,3 +333,209 @@ async def test_default_batch_threshold_and_idle_flush(tmp_path, monkeypatch):
     assert len(server.requests) == 8 and not s.state.memory_pending
     await agent.end_session()
     assert timer.cancelled()
+
+
+@pytest.mark.parametrize("plugin", [True, False])
+@pytest.mark.parametrize("api", ["chat", "responses"])
+async def test_extraction_uses_final_route_without_private_history_or_native_tools(tmp_path, monkeypatch, api, plugin):
+    from test_plugin_model_interception import enable
+
+    s = session_with_provider(tmp_path, api=api, stream=False, builtin_tools=({"type": "web_search"},))
+    s.config.providers["alt"] = replace(s.config.provider, url="https://alt.invalid", model="small", builtin_tools=(), max_context_tokens=2048)
+    if plugin:
+        await enable(s, tmp_path, body="        return await next(request.replace(provider='alt'))", options=", match={'purpose':'memory'}")
+    else:
+        s.config.memory = replace(s.config.memory, provider="alt")
+        s.memory = SessionMemory(s)
+    fact = s.memory.store.remember({"summary": "lorem", "content": "TOOL_RESULT_MARKER"}, s.uid)
+    server = OpenAIMockServer([{"tool": "Memory", "arguments": {"action": "read", "id": fact.id}}, "answer", '{"operations":[]}'])
+    monkeypatch.setattr(ModelClient, "client", lambda self, **kw: server.client())
+    agent = Agent(s, output_fn=lambda text: None)
+    await agent.run("read")
+    await agent.end_session()
+    assert not s.memory.error and not s.state.memory_pending
+    _, main, extraction = server.requests
+    assert "TOOL_RESULT_MARKER" in str(main) and {"type": "web_search"} in main["tools"]
+    assert extraction["model"] == "small" and not extraction.get("tools") and "tool_choice" not in extraction
+    assert "TOOL_RESULT_MARKER" not in str(extraction) and fact.id not in str(extraction)
+    payload = extraction["messages" if api == "chat" else "input"]
+    assert "answer" in str(payload) and "Memory" in str(payload)
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+async def test_fork_disables_native_and_local_tool_calls_without_mutating_foreground(tmp_path, monkeypatch, api):
+    s = session_with_provider(tmp_path, api=api, stream=False, builtin_tools=({"type": "web_search"},))
+    server = OpenAIMockServer(["ok", '{"operations":[]}'])
+    monkeypatch.setattr(ModelClient, "client", lambda self, **kw: server.client())
+    agent = Agent(s, output_fn=lambda text: None)
+    await agent.run("hello")
+    await agent.end_session()
+    main, fork = server.requests
+    assert main["tool_choice"] == "auto" and main["tools"][-1] == {"type": "web_search"}
+    assert fork["tools"] == main["tools"][:-1]
+    assert fork["tool_choice"] == "none" and "parallel_tool_calls" not in fork
+
+
+async def test_long_turn_keeps_valid_json_final_answer_and_pending_tail(tmp_path, monkeypatch):
+    s = session_with_provider(tmp_path, api="chat", stream=False)
+    s.config.providers["small"] = replace(s.config.provider, model="small", max_context_tokens=2048)
+    s.config.memory = replace(s.config.memory, provider="small")
+    s.memory = mem = SessionMemory(s)
+    server = OpenAIMockServer(["answer-" + "长" * 5000 + "-ending", "second answer", '{"operations":[]}', '{"operations":[]}'])
+    monkeypatch.setattr(ModelClient, "client", lambda self, **kw: server.client())
+    agent = Agent(s, output_fn=lambda text: None)
+    await agent.run("opening-" + "汉字" * 5000 + "-correction")
+    await agent.run("second-" + "x" * 6000)
+    mem.flush()
+    await mem.task
+    assert not mem.error and len(s.state.memory_pending) == 1
+    raw = server.requests[2]["messages"][-1]["content"]
+    request, answer = json.loads(raw)
+    assert request[1].startswith("opening-") and request[1].endswith("-correction")
+    assert answer[1].startswith("answer-") and answer[1].endswith("-ending")
+    assert len(raw.encode()) < 2048 * 3
+    await agent.end_session()
+    assert "second-" in server.requests[3]["messages"][-1]["content"] and not s.state.memory_pending
+
+
+async def test_duplicate_operation_cannot_delete_a_fact(tmp_path, monkeypatch):
+    s = session_with_provider(tmp_path, api="chat", stream=False)
+    store = s.memory.store
+    old = store.remember({"summary": "editor", "content": "use vim"}, s.uid, automatic=True)
+    ops = [{"action": "forget", "id": old.id}, {"action": "update", "id": old.id, "summary": "editor", "content": "use nano"}]
+    server = OpenAIMockServer(["ok", json.dumps({"operations": ops})])
+    monkeypatch.setattr(ModelClient, "client", lambda self, **kw: server.client())
+    agent = Agent(s, output_fn=lambda text: None)
+    await agent.run("editor")
+    await agent.end_session()
+    assert s.memory.error and s.state.memory_pending
+    assert store.get(old.id) == old
+    store.close()
+
+
+def test_batch_rollback_after_filesystem_failure(tmp_path, monkeypatch):
+    import os
+
+    store = MemoryStore(str(tmp_path), str(tmp_path))
+    one, two, three = [store.remember({"summary": "entry", "content": v}, "session") for v in ("one", "two", "three")]
+    real_replace = os.replace
+
+    def fail_last(source, dest):
+        if dest == store.path(three.id):
+            raise OSError("out of space")
+        real_replace(source, dest)
+
+    monkeypatch.setattr(os, "replace", fail_last)
+    with pytest.raises(OSError, match="out of space"):
+        store.commit([(one, None), (two, replace(two, content="changed")), (three, replace(three, content="updated"))])
+    store.close()
+    assert set(store.list()) == {one, two, three}
+    store.close()
+
+
+async def test_edit_does_not_silently_redirect_to_another_fact(tmp_path):
+    s = session_with_provider(tmp_path)
+    store = s.memory.store
+    a, b = [store.remember({"summary": "entry", "content": v}, s.uid) for v in ("a", "b")]
+    loop = CommandLoop(Agent(s))
+
+    class Editor:
+        async def edit_text(self, text):
+            return replace(a, content=b.content).markdown()
+
+    loop.presentation.tui = Editor()
+    message = await memory_command(loop, "edit " + a.id)
+    assert "Duplicate content" in message and b.id in message
+    with pytest.raises(ToolError, match="Duplicate content"):
+        await MemoryTool(s, [{"action": "save", "id": a.id, "summary": "entry", "content": b.content}]).call()
+    assert store.get(a.id) == a and store.get(b.id) == b
+    store.close()
+
+
+async def test_exit_does_not_wait_for_another_process_or_lose_the_batch(tmp_path, monkeypatch):
+    import fcntl
+
+    s = session_with_provider(tmp_path, api="chat", stream=False)
+    store = s.memory.store
+    result = '{"operations":[{"action":"create","summary":"language","content":"Italian"}]}'
+    server = OpenAIMockServer(["ok", result, result])
+    monkeypatch.setattr(ModelClient, "client", lambda self, **kw: server.client())
+    agent = Agent(s, output_fn=lambda text: None)
+    await agent.run("Use Italian")
+    with (store.root / ".lock").open("a") as lock:
+        # A shared lock lets the extraction read its catalog but prevents publication.
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        timer = asyncio.get_running_loop().call_later(2, fcntl.flock, lock, fcntl.LOCK_UN)
+        try:
+            await agent.end_session()
+            assert s.memory.error and s.state.memory_pending and not list(store.root.glob("*.md"))
+        finally:
+            timer.cancel()
+    s.close()
+    resumed = load_session(s.uid, config=s.config, cwd=s.cwd)
+    retry = Agent(resumed, output_fn=lambda text: None)
+    await retry.start_session()
+    await retry.end_session()
+    assert not resumed.state.memory_pending and resumed.memory.store.list()[0].content == "Italian"
+    resumed.memory.store.close()
+    resumed.close()
+
+
+async def test_cancel_at_publication_checkpoints_the_successful_batch(tmp_path, monkeypatch):
+    import os
+
+    s = session_with_provider(tmp_path, api="chat", stream=False)
+    mem = s.memory
+    server = OpenAIMockServer(["ok", '{"operations":[{"action":"create","summary":"language","content":"Spanish"}]}'])
+    monkeypatch.setattr(ModelClient, "client", lambda self, **kw: server.client())
+    agent = Agent(s, output_fn=lambda text: None)
+    await agent.run("Use Spanish")
+    loop = asyncio.get_running_loop()
+    real_replace = os.replace
+
+    def cancel_on_write(src, dest):
+        real_replace(src, dest)
+        if getattr(dest, "parent", None) == mem.store.root and dest.suffix == ".md":
+            loop.call_soon_threadsafe(mem.task.cancel)
+
+    monkeypatch.setattr(os, "replace", cancel_on_write)
+    mem.flush()
+    with pytest.raises(asyncio.CancelledError):
+        await mem.task
+    assert not s.state.memory_pending and mem.store.list()[0].content == "Spanish"
+    await agent.end_session()
+    s.close()
+    resumed = load_session(s.uid, config=s.config, cwd=s.cwd)
+    assert not resumed.state.memory_pending
+    resumed.close()
+
+
+async def test_anthropic_fork_disallows_calls_and_excludes_builtin_search(tmp_path, monkeypatch):
+    from model_harness import _AnthropicMockClientFactory
+
+    search = {"type": "web_search_20250305", "name": "web_search"}
+    s = session_with_provider(tmp_path, api="anthropic", model="claude-3", stream=False, builtin_tools=(search,))
+    factory = _AnthropicMockClientFactory(
+        [
+            (
+                200,
+                {
+                    "id": "m",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "claude-3",
+                    "content": [{"type": "text", "text": text}],
+                    "stop_reason": "end_turn",
+                    "usage": {"input_tokens": 1, "output_tokens": 1},
+                },
+            )
+            for text in ("ok", '{"operations":[]}')
+        ]
+    )
+    monkeypatch.setattr(ModelClient, "anthropic_client", factory)
+    agent = Agent(s, output_fn=lambda text: None)
+    await agent.run("hello")
+    await agent.end_session()
+    main, fork = [json.loads(req.content) for req in factory.calls]
+    assert search in main["tools"] and search not in fork["tools"]
+    assert fork["tool_choice"] == {"type": "none"} and not s.memory.error

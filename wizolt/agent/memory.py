@@ -14,6 +14,7 @@ from wizolt.agent.prompts import MEMORY_REQUEST_EVENT
 from wizolt.base import SESSION_EVENT_KEY, Billing, Json, ModelUsage, run_blocking
 from wizolt.memory import Fact, MemoryStore
 from wizolt.model.client import ModelClient
+from wizolt.model.interception import client_request
 
 if TYPE_CHECKING:
     from wizolt.config import ProviderConfig
@@ -76,7 +77,7 @@ async def rank(provider: ProviderConfig, model: str, query: str, facts: list[Fac
 
 
 def delta(transcript: list[Json], pending: list[list[int]], budget: int) -> tuple[str, int]:
-    """Only visible prose, tool names and outcomes leave for an independent extractor."""
+    """Send whole JSON records. Preserve the opening request and final answer even in a long turn."""
     rows = []
     for positions in pending:
         turn = []
@@ -85,14 +86,29 @@ def delta(transcript: list[Json], pending: list[list[int]], budget: int) -> tupl
             role = m.get("role")
             if role in ("user", "assistant"):
                 calls = [c["function"]["name"] for c in m.get("tool_calls") or []]
-                turn.append([role, str(m.get("content") or "")[:8000], calls])
+                turn.append([role, str(m.get("content") or ""), calls])
             elif role == "tool":
                 turn.append(["tool", m.get("status", "unknown")])
-        row = json.dumps(turn, ensure_ascii=False).encode()
-        if len(row) > budget and rows:
-            break
-        rows.append(row[:budget].decode(errors="ignore"))
-        budget -= len(row) + 1
+        row = json.dumps(turn, ensure_ascii=False)
+        if len(row.encode()) > budget:
+            if rows:
+                break  # leave this turn pending for the next flush
+            # Drop intermediate tool steps first. Shorten text before encoding,
+            # keeping both ends so a correction at the end survives truncation.
+            prose = [item for item in turn if item[0] in ("user", "assistant")]
+            if not prose:
+                raise ValueError("No conversation to extract")
+            ends = [prose[0], prose[-1]] if len(prose) > 1 else prose
+            size = budget // 2
+            while size > 0:
+                row = json.dumps([[role, text if len(text) <= 2 * size else text[:size] + "…" + text[-size:]] for role, text, _ in ends], ensure_ascii=False)
+                if len(row.encode()) <= budget:
+                    break
+                size //= 2
+            else:
+                raise ValueError("Insufficient memory extraction budget")
+        rows.append(row)
+        budget -= len(row.encode()) + 1
         if budget <= 0:
             break
     return "\n".join(rows), len(rows)
@@ -128,7 +144,6 @@ class SessionMemory:
     async def _build(self) -> None:
         def load():
             facts = self.store.list(limit=-1)
-            self.store.root.mkdir(parents=True, mode=0o700, exist_ok=True)
             marker = self.store.root / ".notified"
             first = self.show_notice and not marker.exists()
             if first:
@@ -139,6 +154,8 @@ class SessionMemory:
             pins, first = await run_blocking(load)
             self.pinned = pins
             self.ready = True
+            if self.error.startswith("index:"):
+                self.error = ""
             if first:
                 self.notice_until = time.monotonic() + 15
         except Exception as exc:  # noqa: BLE001 - background memory must not fail the user turn
@@ -148,6 +165,9 @@ class SessionMemory:
         # An immediate first prompt (e.g. a script) can arrive before the startup
         # task gets its first time slice. Never wait for a slow directory scan.
         if self.enabled and self._index and not self.ready:
+            if self._index.done():
+                # A writer may have held the directory lock during startup.
+                self._index = asyncio.create_task(self._build(), name="memory-index")
             await asyncio.wait([self._index], timeout=0.025)
         if not self.enabled or not self.ready:
             return []
@@ -212,56 +232,77 @@ class SessionMemory:
         self, pending: list[list[int]], entry: str, provider: ProviderConfig, fork: tuple[list[Json], list[Json], str, ProviderConfig] | None
     ) -> None:
         s = self.session
-        client = ModelClient(s)
+        client = ModelClient(s, allow_tool_calls=False)
         try:
-            count = len(pending)
-            limit = provider.context_token_limit(s.settings.max_context_tokens)
-            budget = min(64000, limit * 3) if limit else 64000
             facts = await run_blocking(lambda: self.store.list(limit=60))
-            known = {}
-            remaining = min(8000, budget // 4)
-            for fact in facts:
-                size = len(fact.summary.encode()) + len(fact.id) + 8
-                if fact.source == "auto" and size <= remaining:
-                    known[fact.id] = fact
-                    remaining -= size
-            catalog = {f.id: ["global" if f.project == "global" else "project", f.summary] for f in known.values()}
-            instruction = EXTRACT + "\nExisting auto facts: " + json.dumps(catalog, ensure_ascii=False)
-            tools = None
-            if fork and fork[0] and (entry, provider) == fork[2:] and (not limit or s.usage.last_prompt_tokens + 6000 < limit):
-                messages = [
-                    *fork[0],
-                    {
+
+            def project(route: ProviderConfig):
+                limit = route.context_token_limit(s.settings.max_context_tokens)
+                budget = min(64000, limit * 3) if limit else 64000
+                known = {}
+                remaining = min(8000, budget // 4)
+                for fact in facts:
+                    size = len(fact.summary.encode()) + len(fact.id) + 8
+                    if fact.source == "auto" and size <= remaining:
+                        known[fact.id] = fact
+                        remaining -= size
+                catalog = {f.id: ["global" if f.project == "global" else "project", f.summary] for f in known.values()}
+                instruction = EXTRACT + "\nExisting auto facts: " + json.dumps(catalog, ensure_ascii=False)
+                # Interception creates a new route for any provider/model override.
+                # Never hand a replacement route the conversation or its tool schemas.
+                if route is provider and fork and fork[0] and (entry, provider) == fork[2:] and (not limit or s.usage.last_prompt_tokens + 6000 < limit):
+                    tail = {
                         "role": "user",
-                        "content": instruction + f"\nOnly extract from the last {count} completed turns.",
+                        "content": instruction + f"\nOnly extract from the last {len(pending)} completed turns.",
                         SESSION_EVENT_KEY: MEMORY_REQUEST_EVENT,
-                    },
-                ]
-                tools = fork[1]
-            else:
-                batch, count = delta(s.transcript_messages, pending, max(1024, budget - len(instruction.encode())))
-                messages = [{"role": "system", "content": instruction}, {"role": "user", "content": batch}]
+                    }
+                    return [*fork[0], tail], fork[1], len(pending), known
+                batch, count = delta(s.transcript_messages, pending, budget - len(instruction.encode()))
+                return [{"role": "system", "content": instruction}, {"role": "user", "content": batch}], None, count, known
+
+            messages, tools, count, known = project(provider)
+
+            async def send(route: ProviderConfig):
+                nonlocal count, known
+                if route is provider:
+                    payload, schemas = messages, tools
+                else:
+                    payload, schemas, count, known = project(route)
+                return await client.api_request(payload, schemas, allow_stream=False, provider=route, billing=Billing.MEMORY)
+
             async with asyncio.timeout(90):
-                _, calls, raw = await client.logical(
+                _, calls, raw = await client_request(
+                    client,
                     "memory",
                     messages,
                     tools,
                     provider=provider,
                     entry=entry,
-                    send=lambda route: client.api_request(messages, tools, allow_stream=False, provider=route, billing=Billing.MEMORY),
+                    send=send,
+                    reroute=lambda route: project(route)[:2],
                 )
             if calls:
                 raise ValueError("unexpected tools")
             ops = json.loads(client.strip_json_fence(raw))["operations"]
             if not isinstance(ops, list) or len(ops) > 8:
                 raise ValueError("invalid memory operations")
-            await run_blocking(lambda: self.apply(ops, known))
-            s.state.memory_pending = s.state.memory_pending[count:]
-            self.last = time.strftime("%H:%M:%S")
-            self.error = ""
-            if not s.state.memory_pending:
-                self._fork = None
-            await s.save_snapshot()
+            committed = False
+
+            def advance(_: None) -> None:
+                # run_blocking also invokes this when cancellation races a successful write.
+                nonlocal committed
+                committed = True
+                s.state.memory_pending = s.state.memory_pending[count:]
+                self.last = time.strftime("%H:%M:%S")
+                self.error = ""
+                if not s.state.memory_pending:
+                    self._fork = None
+
+            try:
+                await run_blocking(lambda: self.apply(ops, known), commit=advance)
+            finally:
+                if committed:
+                    await s.save_snapshot()
         except Exception as exc:  # noqa: BLE001 - background memory must not fail the user turn
             self.error = "extraction: " + type(exc).__name__
         finally:
@@ -276,12 +317,7 @@ class SessionMemory:
             old = None if action == "create" else known[op["id"]]
             new = None if action == "forget" else self.store.prepare(op, self.session.uid, automatic=True, previous=old)
             changes.append((old, new))
-        # Parse and validate the entire response before making any changes.
-        for old, new in changes:
-            if new:
-                self.store.save(new, old)
-            elif old:
-                self.store.forget(old)
+        self.store.commit(changes)
 
     async def close(self) -> None:
         if self._timer:
@@ -295,7 +331,8 @@ class SessionMemory:
                 if self.task and self.running:
                     await self.task
         except TimeoutError:
-            self.error = "extraction timed out"
+            if self.session.state.memory_pending:
+                self.error = "extraction timed out"
         finally:
             if self._index:
                 await asyncio.gather(self._index, return_exceptions=True)

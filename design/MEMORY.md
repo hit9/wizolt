@@ -9,8 +9,10 @@ Memories are fallible background information and grant no permissions.
 One Markdown file holds one fact. Its stem is its identity. Global and repository
 scopes share a local directory. Linked worktrees share the identity of the common
 Git directory. Validate scope before search, injection and mutation. Preserve manual
-edits and explicit saves against background changes. Serialize writers and check the
-version observed by the extractor again before publishing an atomic replacement.
+edits and explicit saves against background changes. Check every observed version under one exclusive lock before publishing a batch.
+Stage replacements and keep the originals until all writes succeed. Roll back
+filesystem errors while the lock is held. Readers take a shared lock. Lock
+contention fails promptly so a pending batch can be retried.
 
 Rebuild a transient SQLite FTS5 index off the event loop. Tokenize CJK pairs and
 identifier components. Pinned facts have a separate bounded budget. For each admitted
@@ -27,8 +29,11 @@ buffer. A pending entry references only accepted transcript positions from a com
 compaction and bounded shutdown share a flush path. Advance only through the frozen
 batch on success, including a valid empty result. No periodic job outside the session.
 
-On the same route reuse the sent prefix and tools with an appended extraction
-instruction. Never execute returned tool calls. On another route send only a bounded
-projection of unprocessed turns. Exclude reasoning, attachments, injected context and
+The final model route decides what can be sent, including after interception.
+On the same route reuse the sent prefix and local schemas with an appended extraction
+instruction. Disable tool calls and omit provider-side tools. On another route send
+only a bounded projection of unprocessed turns. Keep whole turns where possible,
+shortening the first oversized turn before JSON encoding. Advance only through the
+turns sent, including if cancellation races a successful write. Exclude reasoning, attachments, injected context and
 raw tool output from that projection. Memory usage is separate from the foreground
 context estimate. A failed extraction must not abort the turn or switch providers.

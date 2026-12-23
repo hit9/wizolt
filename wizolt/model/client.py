@@ -144,8 +144,9 @@ class ModelClient:
 
     _JSON_FENCE_RE: ClassVar[re.Pattern] = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.IGNORECASE | re.DOTALL)
 
-    def __init__(self, session: Session):
+    def __init__(self, session: Session, *, allow_tool_calls: bool = True):
         self.session = session
+        self.allow_tool_calls = allow_tool_calls
         # Guards only the active-attempt control metadata below, so a manual retry arriving from the
         # UI thread can claim the exact attempt now in flight without touching request state itself.
         self._attempt_lock = threading.Lock()
@@ -180,7 +181,18 @@ class ModelClient:
     def apply_request(self, params: Json, provider: ProviderConfig, resolved: ResolvedProvider, *, wire: str) -> Json:
         """Run the resolved request recipe over a body this client assembled."""
 
-        return self.session.policy.apply_request(params, provider, resolved, wire=wire)
+        params = self.session.policy.apply_request(params, provider, resolved, wire=wire)
+        if not self.allow_tool_calls:
+            # Local schemas can remain in a cached prefix. Never enable execution,
+            # including through a provider's extra_body overrides.
+            extra = params.get("extra_body")
+            if isinstance(extra, dict):
+                for key in ("tools", "tool_choice", "parallel_tool_calls"):
+                    extra.pop(key, None)
+            params.pop("parallel_tool_calls", None)
+            if params.get("tools"):
+                params["tool_choice"] = {"type": "none"} if wire == "anthropic" else "none"
+        return params
 
     def retry_active_request(self) -> bool:
         """Claim the exact provider attempt now in flight for a manual retry; report whether it took.
@@ -751,6 +763,8 @@ class ModelClient:
         not to the status bar, `/status`, or the resume that merely measures the payload.
         """
 
+        if not self.allow_tool_calls:
+            return []
         provider = self.session.config.provider
         entries = provider.builtin_tools
         if not entries:
