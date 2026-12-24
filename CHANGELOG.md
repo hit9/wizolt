@@ -2,8 +2,12 @@
 
 ## Unreleased
 
+## 0.85.2 - 2026-12-24
+
 - Memory now defaults to off. Use `/memory on` to enable learning, recall and the Memory tool. Explicit settings and saved memories are preserved.
 - Memory extraction keeps local tool settings unchanged to support prefix caching. Active provider-side tools trigger a shorter request without tools. Returned calls are rejected without execution. Updated the configuration guide and added offline tests for Chat, Responses and Anthropic.
+
+- Refreshed the [performance reference](https://github.com/hit9/wizolt/blob/v0.85.2/benchmarks/README.md#0852-release-reference) and repeated the snapshot and read measurements. All 12 output digests matched the previous release.
 
 ## 0.85.1 - 2026-12-23
 
