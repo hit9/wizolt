@@ -233,21 +233,22 @@ Without a vision provider, an incompatible model reports its own error.
 
 ## Memory
 
-Memory is on by default. Ask wizolt to “remember that we run tests with uv” or
-“remember across projects that I prefer short answers.” Use `/memory` to check
-what it saved. Linked Git worktrees share project memories. Global preferences
-apply everywhere. Only the main agent uses memory.
-
-**Automatic learning costs extra model tokens**, including in scripted sessions.
-To turn it off, run `/memory off` or set the following in `config.toml`.
+Memory is **off by default**. To enable it, run `/memory on` or set the following
+in `config.toml`. Automatic learning uses extra model tokens, including in scripted
+sessions.
 
 ```toml
 [memory]
-enabled = false
+enabled = true
 ```
 
-Disabling memory stops new searches, saves and extraction requests. It leaves saved
-files and conversation history intact. Review the files before sharing your data
+Ask wizolt to “remember that we run tests with uv” or “remember across projects
+that I prefer short answers.” Use `/memory` to check what it saved. Linked Git
+worktrees share project memories. Global preferences apply everywhere. Only the
+main agent uses memory.
+
+Run `/memory off` to stop searches, saves and extraction requests. Saved files and
+conversation history stay intact. Review the files before sharing your data
 directory. They can contain sensitive text. Keep credentials out of memory.
 
 ### What gets sent
@@ -259,14 +260,16 @@ A save already in progress finishes before exit. If another session is writing,
 unprocessed turns remain available when you resume.
 Check `/status` for pending turns, errors and extraction usage.
 
-The default request reuses the conversation prefix when possible, including tool
-history. Your provider may discount cached tokens. To send a smaller request to
-a different model, set `provider` and/or `model` under `[memory]`. That model receives
-a bounded excerpt of unprocessed turns with tool names and outcomes. The same
-limit applies if a plugin switches extraction to another model. A very long
-turn may be shortened to the opening request and final answer.
-Both modes can include summaries of existing automatic memories. Extraction
-disables tool calls, including provider-side search.
+When possible, extraction reuses the conversation prefix, including tool history
+and local tool settings. Your provider may discount cached tokens. Wizolt never
+executes tool calls returned during extraction.
+
+If provider-side tools such as web search are active, wizolt sends a shorter
+request without tools. The same applies if you select another extraction model
+with `provider` or `model` under `[memory]`, or if a plugin switches models.
+This request includes an excerpt of unprocessed turns with tool names and
+outcomes. A very long turn may be shortened to the opening request and final
+answer. Both modes can include summaries of existing automatic memories.
 
 For each input, wizolt searches locally and sends up to three matching facts to
 the conversation model. Pinned facts get separate space in a new session. If
@@ -279,7 +282,7 @@ All keys below belong under `[memory]`. Omit any you do not need.
 
 | Key | Default | Effect |
 | --- | --- | --- |
-| `enabled` | `true` | Enable learning, recall and the Memory tool |
+| `enabled` | `false` | Enable learning, recall and the Memory tool |
 | `every_turns` | `5` | Completed turns between extraction attempts |
 | `idle_seconds` | `120` | Idle time before trying a smaller batch |
 | `provider`, `model`, `api`, `reasoning` | Inherit | Override extraction settings using [provider](#providers) names and options |
@@ -302,6 +305,7 @@ wizolt appends `/systemone` for scoring only. Chat and extraction keep their own
 
 ```toml
 [memory]
+enabled = true
 systemone_provider = "aliyun-tokenplan"
 systemone_model = "decision-model"
 ```

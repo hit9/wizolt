@@ -21,10 +21,32 @@ from wizolt.ui.cli.commands import memory_command
 from wizolt.ui.cli.loop import CommandLoop
 
 
+def memory_session(tmp_path, **provider_kwargs):
+    s = session_with_provider(tmp_path, **provider_kwargs)
+    s.config.memory = replace(s.config.memory, enabled=True)
+    s.memory = SessionMemory(s)
+    return s
+
+
+async def test_default_off_has_no_tool_recall_or_extraction(tmp_path, monkeypatch):
+    s = session_with_provider(tmp_path, api="chat", stream=False)
+    server = OpenAIMockServer(["ok"])
+    monkeypatch.setattr(ModelClient, "client", lambda self, **kw: server.client())
+    agent = Agent(s, output_fn=lambda text: None)
+    await agent.run("hello")
+    await agent.end_session()
+    assert s.memory is None and not s.state.memory_pending
+    assert len(server.requests) == 1 and s.usage.calls == 1
+    assert all(t["function"]["name"] != "Memory" for t in server.requests[0]["tools"])
+    assert not (tmp_path / "data/memory").exists()
+
+
 def test_memory_defaults_and_overrides():
     opts = Config.from_dict({}).memory
-    assert opts.enabled and opts.every_turns == 5 and opts.idle_seconds == 120
+    assert not opts.enabled and opts.every_turns == 5 and opts.idle_seconds == 120
     assert not opts.systemone_provider
+    assert not Config.from_dict({"memory": {"systemone_provider": "default", "systemone_model": "decision-model"}}).memory.enabled
+    assert Config.from_dict({"memory": {"enabled": True}}).memory.enabled
     for values in ({"every_turns": 0}, {"idle_seconds": -1}, {"provider": "missing"}, {"recall_tokens": 0}, {"systemone_threshold": 1.2}):
         with pytest.raises(ConfigError):
             Config.from_dict({"memory": values})
@@ -70,7 +92,7 @@ def test_worktrees_share_repository_scope(tmp_path):
 
 
 async def test_recall_frozen_before_user_escaped_and_deduplicated(tmp_path, monkeypatch):
-    s = session_with_provider(tmp_path, api="chat", stream=False)
+    s = memory_session(tmp_path, api="chat", stream=False)
     mem = s.memory
     store = mem.store
     pin = store.remember({"summary": "style", "content": "Keep it brief", "pinned": True}, s.uid)
@@ -103,7 +125,7 @@ async def test_recall_frozen_before_user_escaped_and_deduplicated(tmp_path, monk
 
 @pytest.mark.parametrize("api", ["chat", "responses"])
 async def test_default_fork_shares_prefix_and_keeps_accounting_separate(tmp_path, monkeypatch, api):
-    s = session_with_provider(tmp_path, api=api, model="gpt-5.6", stream=False)
+    s = memory_session(tmp_path, api=api, model="gpt-5.6", stream=False)
     op = {"action": "create", "summary": "Reply style", "content": "Prefer short replies", "pinned": True, "scope": "global"}
     server = OpenAIMockServer(["ok", json.dumps({"operations": [op]}), "fine", '{"operations":[]}'])
     monkeypatch.setattr(ModelClient, "client", lambda self, **kw: server.client())
@@ -120,6 +142,9 @@ async def test_default_fork_shares_prefix_and_keeps_accounting_separate(tmp_path
     key = "input" if api == "responses" else "messages"
     assert first[key] == fork[key][: len(first[key])] == second[key][: len(first[key])]
     assert first["tools"] == fork["tools"] == second["tools"]
+    assert first["tool_choice"] == fork["tool_choice"] == second["tool_choice"] == "auto"
+    assert first["parallel_tool_calls"] == fork["parallel_tool_calls"] == second["parallel_tool_calls"]
+    assert first.get("prompt_cache_key") == fork.get("prompt_cache_key")
     assert all(ev[1] > 0 for ev in server.cache_events[1:])
     assert "operations" not in json.dumps(second[key])
     await a.end_session()
@@ -127,7 +152,7 @@ async def test_default_fork_shares_prefix_and_keeps_accounting_separate(tmp_path
 
 
 async def test_independent_extractor_single_flight_consumes_only_completed_snapshot(tmp_path, monkeypatch):
-    s = session_with_provider(tmp_path, api="chat", stream=False)
+    s = memory_session(tmp_path, api="chat", stream=False)
     s.config.memory = replace(s.config.memory, model="cheap", every_turns=1)
     s.memory = mem = SessionMemory(s)
     a = Agent(s, output_fn=lambda text: None)
@@ -160,7 +185,7 @@ async def test_independent_extractor_single_flight_consumes_only_completed_snaps
 
 
 async def test_failed_extractor_retries_and_protects_manual_fact(tmp_path, monkeypatch):
-    s = session_with_provider(tmp_path, api="chat", stream=False)
+    s = memory_session(tmp_path, api="chat", stream=False)
     mem = s.memory
     saved = await MemoryTool(s, [{"action": "save", "summary": "testing", "content": "run pytest", "id": None, "scope": None, "pinned": None}]).call()
     name = saved.split()[-1]
@@ -181,6 +206,10 @@ async def test_memory_commands_and_disable_persist(tmp_path):
     cfg.write_text(f'[paths]\ndata_dir="{tmp_path}/data"\n')
     s = create_session(path=str(cfg), cwd=str(tmp_path))
     loop = CommandLoop(Agent(s))
+    assert s.memory is None
+    assert "on" in await memory_command(loop, "on")
+    assert create_session(path=str(cfg), cwd=str(tmp_path)).memory is not None
+    await s.memory._index
     fact = s.memory.store.remember({"summary": "tests", "content": "Use pytest"}, s.uid)
     assert fact.id in await memory_command(loop, "search pytest")
     await memory_command(loop, "pin " + fact.id)
@@ -229,7 +258,7 @@ async def test_systemone_reranks_bounded_candidates_without_bodies(monkeypatch, 
 async def test_followup_recall_stays_with_input_after_compaction(tmp_path, monkeypatch):
     from wizolt.agent.compaction import Compactor
 
-    s = session_with_provider(tmp_path, api="chat", stream=False)
+    s = memory_session(tmp_path, api="chat", stream=False)
     mem = s.memory
     saved = mem.store.remember({"summary": "postgres", "content": "Use local database"}, s.uid)
     server = OpenAIMockServer(["ok", '{"operations":[]}'])
@@ -251,7 +280,7 @@ async def test_followup_recall_stays_with_input_after_compaction(tmp_path, monke
 async def test_failed_batch_resumes_with_only_accepted_input_and_tool_outcomes(tmp_path, monkeypatch):
     from wizolt.shellhooks import PromptBlocked
 
-    s = session_with_provider(tmp_path, api="chat", stream=False)
+    s = memory_session(tmp_path, api="chat", stream=False)
     s.config.providers["external"] = ProviderConfig(url="https://example.test", model="small", key="sk-test", api="chat", stream=False)
     s.config.memory = replace(s.config.memory, provider="external")
     s.memory = SessionMemory(s)
@@ -288,7 +317,7 @@ async def test_failed_batch_resumes_with_only_accepted_input_and_tool_outcomes(t
 
 
 async def test_invalid_batch_has_no_partial_writes_or_exposed_secrets(tmp_path, monkeypatch):
-    s = session_with_provider(tmp_path, api="chat", stream=False)
+    s = memory_session(tmp_path, api="chat", stream=False)
     op = {"action": "create", "summary": "reply", "content": "use German"}
     ops = [op, dict(op, content="api_key=should-not-save")]
     server = OpenAIMockServer(["ok", json.dumps({"operations": ops})])
@@ -302,7 +331,7 @@ async def test_invalid_batch_has_no_partial_writes_or_exposed_secrets(tmp_path, 
 
 
 async def test_recall_skips_low_signal_and_oversized_facts(tmp_path):
-    s = session_with_provider(tmp_path)
+    s = memory_session(tmp_path)
     s.config.memory = replace(s.config.memory, recall_tokens=40, recall_limit=1)
     s.memory = mem = SessionMemory(s)
     for body in ("the short note", "the second note", "long" * 100):
@@ -316,7 +345,7 @@ async def test_recall_skips_low_signal_and_oversized_facts(tmp_path):
 
 
 async def test_default_batch_threshold_and_idle_flush(tmp_path, monkeypatch):
-    s = session_with_provider(tmp_path, api="chat", stream=False)
+    s = memory_session(tmp_path, api="chat", stream=False)
     server = OpenAIMockServer(["ok"] * 5 + ['{"operations":[]}', "last", '{"operations":[]}'])
     monkeypatch.setattr(ModelClient, "client", lambda self, **kw: server.client())
     agent = Agent(s, output_fn=lambda text: None)
@@ -354,7 +383,7 @@ async def test_default_batch_threshold_and_idle_flush(tmp_path, monkeypatch):
 async def test_extraction_uses_final_route_without_private_history_or_native_tools(tmp_path, monkeypatch, api, plugin):
     from test_plugin_model_interception import enable
 
-    s = session_with_provider(tmp_path, api=api, stream=False, builtin_tools=({"type": "web_search"},))
+    s = memory_session(tmp_path, api=api, stream=False, builtin_tools=() if plugin else ({"type": "web_search"},))
     s.config.providers["alt"] = replace(s.config.provider, url="https://alt.invalid", model="small", builtin_tools=(), max_context_tokens=2048)
     if plugin:
         await enable(s, tmp_path, body="        return await next(request.replace(provider='alt'))", options=", match={'purpose':'memory'}")
@@ -369,7 +398,8 @@ async def test_extraction_uses_final_route_without_private_history_or_native_too
     await agent.end_session()
     assert not s.memory.error and not s.state.memory_pending
     _, main, extraction = server.requests
-    assert "TOOL_RESULT_MARKER" in str(main) and {"type": "web_search"} in main["tools"]
+    assert "TOOL_RESULT_MARKER" in str(main)
+    assert ({"type": "web_search"} in main["tools"]) == (not plugin)
     assert extraction["model"] == "small" and not extraction.get("tools") and "tool_choice" not in extraction
     assert "TOOL_RESULT_MARKER" not in str(extraction) and fact.id not in str(extraction)
     payload = extraction["messages" if api == "chat" else "input"]
@@ -377,8 +407,8 @@ async def test_extraction_uses_final_route_without_private_history_or_native_too
 
 
 @pytest.mark.parametrize("api", ["chat", "responses"])
-async def test_fork_disables_native_and_local_tool_calls_without_mutating_foreground(tmp_path, monkeypatch, api):
-    s = session_with_provider(tmp_path, api=api, stream=False, builtin_tools=({"type": "web_search"},))
+async def test_native_tools_force_incremental_extraction_without_mutating_foreground(tmp_path, monkeypatch, api):
+    s = memory_session(tmp_path, api=api, stream=False, builtin_tools=({"type": "web_search"},))
     server = OpenAIMockServer(["ok", '{"operations":[]}'])
     monkeypatch.setattr(ModelClient, "client", lambda self, **kw: server.client())
     agent = Agent(s, output_fn=lambda text: None)
@@ -386,12 +416,56 @@ async def test_fork_disables_native_and_local_tool_calls_without_mutating_foregr
     await agent.end_session()
     main, fork = server.requests
     assert main["tool_choice"] == "auto" and main["tools"][-1] == {"type": "web_search"}
-    assert fork["tools"] == main["tools"][:-1]
-    assert fork["tool_choice"] == "none" and "parallel_tool_calls" not in fork
+    assert "tools" not in fork and "tool_choice" not in fork and "parallel_tool_calls" not in fork
+    assert len(fork["messages" if api == "chat" else "input"]) == 2
+    assert not s.memory.error
+
+
+async def test_fork_rejects_tool_calls_and_retries_without_executing(tmp_path, monkeypatch):
+    s = memory_session(tmp_path, api="chat", stream=False)
+    call = {"tool": "Memory", "arguments": {"action": "save", "summary": "unexpected", "content": "never save"}}
+    server = OpenAIMockServer(["ok", call, '{"operations":[]}'])
+    monkeypatch.setattr(ModelClient, "client", lambda self, **kw: server.client())
+    agent = Agent(s, output_fn=lambda text: None)
+    await agent.run("hello")
+    s.memory.flush()
+    await s.memory.task
+    assert s.memory.error and len(s.state.memory_pending) == 1
+    assert len(server.requests) == 2 and not s.memory.store.list()
+    assert "never save" not in str(s.messages)
+    await agent.end_session()
+    assert not s.memory.error and not s.state.memory_pending
+
+
+@pytest.mark.parametrize("search", [True, False])
+async def test_chat_search_flag_controls_fork_when_responses_tools_are_inactive(tmp_path, monkeypatch, search):
+    s = memory_session(
+        tmp_path,
+        url="https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+        model="glm-5.2",
+        api="chat",
+        stream=False,
+        builtin_tools=({"type": "web_search"},),
+        extra_body={"enable_search": search},
+    )
+    server = OpenAIMockServer(["ok", '{"operations":[]}'])
+    monkeypatch.setattr(ModelClient, "client", lambda self, **kw: server.client())
+    agent = Agent(s, output_fn=lambda text: None)
+    await agent.run("hello")
+    await agent.end_session()
+    main, extraction = server.requests
+    assert main["enable_search"] is search and {"type": "web_search"} not in main["tools"]
+    if search:
+        assert "enable_search" not in extraction and "tools" not in extraction
+        assert len(extraction["messages"]) == 2
+    else:
+        assert extraction["enable_search"] is False
+        assert extraction["tools"] == main["tools"] and extraction["tool_choice"] == "auto"
+        assert extraction["messages"][: len(main["messages"])] == main["messages"]
 
 
 async def test_long_turn_keeps_valid_json_final_answer_and_pending_tail(tmp_path, monkeypatch):
-    s = session_with_provider(tmp_path, api="chat", stream=False)
+    s = memory_session(tmp_path, api="chat", stream=False)
     s.config.providers["small"] = replace(s.config.provider, model="small", max_context_tokens=2048)
     s.config.memory = replace(s.config.memory, provider="small")
     s.memory = mem = SessionMemory(s)
@@ -413,7 +487,7 @@ async def test_long_turn_keeps_valid_json_final_answer_and_pending_tail(tmp_path
 
 
 async def test_duplicate_operation_cannot_delete_a_fact(tmp_path, monkeypatch):
-    s = session_with_provider(tmp_path, api="chat", stream=False)
+    s = memory_session(tmp_path, api="chat", stream=False)
     store = s.memory.store
     old = store.remember({"summary": "editor", "content": "use vim"}, s.uid, automatic=True)
     ops = [{"action": "forget", "id": old.id}, {"action": "update", "id": old.id, "summary": "editor", "content": "use nano"}]
@@ -448,7 +522,7 @@ def test_batch_rollback_after_filesystem_failure(tmp_path, monkeypatch):
 
 
 async def test_edit_does_not_silently_redirect_to_another_fact(tmp_path):
-    s = session_with_provider(tmp_path)
+    s = memory_session(tmp_path)
     store = s.memory.store
     a, b = [store.remember({"summary": "entry", "content": v}, s.uid) for v in ("a", "b")]
     loop = CommandLoop(Agent(s))
@@ -469,7 +543,7 @@ async def test_edit_does_not_silently_redirect_to_another_fact(tmp_path):
 async def test_exit_does_not_wait_for_another_process_or_lose_the_batch(tmp_path, monkeypatch):
     import fcntl
 
-    s = session_with_provider(tmp_path, api="chat", stream=False)
+    s = memory_session(tmp_path, api="chat", stream=False)
     store = s.memory.store
     result = '{"operations":[{"action":"create","summary":"language","content":"Italian"}]}'
     server = OpenAIMockServer(["ok", result, result])
@@ -498,7 +572,7 @@ async def test_exit_does_not_wait_for_another_process_or_lose_the_batch(tmp_path
 async def test_cancel_at_publication_checkpoints_the_successful_batch(tmp_path, monkeypatch):
     import os
 
-    s = session_with_provider(tmp_path, api="chat", stream=False)
+    s = memory_session(tmp_path, api="chat", stream=False)
     mem = s.memory
     server = OpenAIMockServer(["ok", '{"operations":[{"action":"create","summary":"language","content":"Spanish"}]}'])
     monkeypatch.setattr(ModelClient, "client", lambda self, **kw: server.client())
@@ -524,11 +598,12 @@ async def test_cancel_at_publication_checkpoints_the_successful_batch(tmp_path, 
     resumed.close()
 
 
-async def test_anthropic_fork_disallows_calls_and_excludes_builtin_search(tmp_path, monkeypatch):
+@pytest.mark.parametrize("native", [False, True])
+async def test_anthropic_fork_keeps_auto_only_without_builtin_search(tmp_path, monkeypatch, native):
     from model_harness import _AnthropicMockClientFactory
 
     search = {"type": "web_search_20250305", "name": "web_search"}
-    s = session_with_provider(tmp_path, api="anthropic", model="claude-3", stream=False, builtin_tools=(search,))
+    s = memory_session(tmp_path, api="anthropic", model="claude-3", stream=False, builtin_tools=(search,) if native else ())
     factory = _AnthropicMockClientFactory(
         [
             (
@@ -551,5 +626,11 @@ async def test_anthropic_fork_disallows_calls_and_excludes_builtin_search(tmp_pa
     await agent.run("hello")
     await agent.end_session()
     main, fork = [json.loads(req.content) for req in factory.calls]
-    assert search in main["tools"] and search not in fork["tools"]
-    assert fork["tool_choice"] == {"type": "none"} and not s.memory.error
+    assert not s.memory.error
+    if native:
+        assert search in main["tools"] and "tools" not in fork and "tool_choice" not in fork
+        assert len(fork["messages"]) == 1
+    else:
+        assert fork["tools"] == main["tools"]
+        assert fork["tool_choice"] == main["tool_choice"] == {"type": "auto"}
+        assert fork["system"] == main["system"]

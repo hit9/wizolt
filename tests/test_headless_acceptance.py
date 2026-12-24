@@ -92,6 +92,8 @@ async def test_script_drives_a_full_turn_and_resumes(tmp_path):
     )
     server = await asyncio.start_server(stub.handle, "127.0.0.1", 0)
     cfg = stub_config(tmp_path, server)
+    with cfg.open("a") as config:
+        config.write("\n[memory]\nenabled = true\n")
 
     async def start(*extra):
         return await asyncio.create_subprocess_exec(

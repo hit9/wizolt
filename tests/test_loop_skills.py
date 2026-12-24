@@ -317,7 +317,7 @@ def test_context_bar_parts_are_told_apart_without_losing_their_share(tmp_path):
     assert sum(get_cwidth(text) for _, text in parts) == 60 and not any("▐" in text for _, text in parts)
     assert len(drawn) >= 3
     # The legend's squares wear the same colors as the bar.
-    squares = [style for row in tabs.context(76) for style, text in row if text == "■ "]
+    squares = [style for row in tabs.context(60 + tabs.column) for style, text in row if text == "■ "]
     assert drawn == [square for square in squares if square in drawn]
 
 

@@ -172,7 +172,7 @@ async def test_compaction_starts_one_cache_epoch_then_the_checkpoint_warms(tmp_p
 @pytest.mark.parametrize("api", ["chat", "responses"])
 async def test_resume_event_keeps_old_breakpoint_and_becomes_part_of_the_next_one(tmp_path, monkeypatch, api):
     session = _session(tmp_path, api=api)
-    bootstrap_features(session)  # same feature set, including Memory, on both sides of resume
+    bootstrap_features(session)  # same feature set on both sides of resume
     server = OpenAIMockServer(["before resume", "resumed answer", "next answer"])
     monkeypatch.setattr(ModelClient, "client", lambda self, **kwargs: server.client())
 

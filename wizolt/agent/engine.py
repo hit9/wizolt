@@ -301,7 +301,9 @@ class Agent:
                 # The last assistant message is output, so append it to the
                 # request that produced it. A terminal tools batch has no such tail.
                 final = self.session.messages[-1]
-                prefix = [*request.messages, final] if final.get("role") == "assistant" and not final.get("tool_calls") else []
+                # A provider could execute a native call before we can reject it.
+                can_fork = final.get("role") == "assistant" and not final.get("tool_calls") and not self.model.has_provider_tools(route)
+                prefix = [*request.messages, final] if can_fork else []
                 # Resume history includes refused follow-ups and original (pre-rewrite) text.
                 # Only a user message that also reached the model can go to another provider.
                 admitted = {ImageInputs.label_text(m) for m in turn_messages if m.get("role") == "user" and not m.get(SESSION_EVENT_KEY)}

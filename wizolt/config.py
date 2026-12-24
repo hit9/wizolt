@@ -404,7 +404,7 @@ class SubagentDefaults:
 
 @dataclass(frozen=True)
 class MemoryConfig:
-    enabled: bool = True
+    enabled: bool = False
     provider: str = ""
     model: str = ""
     api: str = ""
@@ -430,7 +430,7 @@ class MemoryConfig:
         if threshold is None or not 0 <= threshold <= 1:
             raise ConfigError("memory.systemone_threshold must be between 0 and 1")
         result = cls(
-            enabled=Config.bool(data, "enabled", True),
+            enabled=Config.bool(data, "enabled", defaults.enabled),
             systemone_threshold=threshold,
             **limits,
             provider=Config.str(data, "provider"),
@@ -761,7 +761,7 @@ model = ""
                                               # entries use the active protocol's documented shape
 
 # [memory]
-# enabled = true               # automatic learning uses extra model tokens
+# enabled = false              # opt in to automatic learning (uses extra model tokens)
 
 # [runtime]                    # optional overrides (defaults shown)
 # yolo = false

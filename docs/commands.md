@@ -66,7 +66,8 @@ Use `/memory search TEXT` to find an ID, then `/memory read ID` or `/memory edit
 Use `/memory pin ID` or `/memory unpin ID` to change what new sessions receive.
 `/memory forget ID` deletes the file. Text already in a conversation stays there.
 
-**`/memory off`** — Stop learning, recall and the Memory tool. `/memory on` restores them.
+**`/memory on`** — Enable learning, recall and the Memory tool. Memory starts off by default.
+Use `/memory off` to disable it.
 The setting persists in your config. See [Memory](configuration.md#memory) for costs and data sharing.
 
 **`/compact`** — Summarize and shrink the conversation immediately. wizolt keeps

@@ -124,6 +124,10 @@ class _RequestLease:
 _active_lease: contextvars.ContextVar[_RequestLease | None] = contextvars.ContextVar("wizolt_model_request_lease", default=None)
 
 
+# Some chat endpoints enable server-side tools outside the tools array.
+PROVIDER_TOOL_FIELDS = ("tools", "functions", "enable_search", "web_search_options", "mcp_servers")
+
+
 class ModelClient:
     """Send one request over the selected provider protocol and normalize the reply.
 
@@ -144,9 +148,9 @@ class ModelClient:
 
     _JSON_FENCE_RE: ClassVar[re.Pattern] = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.IGNORECASE | re.DOTALL)
 
-    def __init__(self, session: Session, *, allow_tool_calls: bool = True):
+    def __init__(self, session: Session, *, allow_provider_tools: bool = True):
         self.session = session
-        self.allow_tool_calls = allow_tool_calls
+        self.allow_provider_tools = allow_provider_tools
         # Guards only the active-attempt control metadata below, so a manual retry arriving from the
         # UI thread can claim the exact attempt now in flight without touching request state itself.
         self._attempt_lock = threading.Lock()
@@ -182,16 +186,17 @@ class ModelClient:
         """Run the resolved request recipe over a body this client assembled."""
 
         params = self.session.policy.apply_request(params, provider, resolved, wire=wire)
-        if not self.allow_tool_calls:
-            # Local schemas can remain in a cached prefix. Never enable execution,
-            # including through a provider's extra_body overrides.
+        if not self.allow_provider_tools:
+            # Keep local schemas, tool_choice and parallel_tool_calls identical
+            # on a fork. A standalone extraction has no tools to choose from.
             extra = params.get("extra_body")
             if isinstance(extra, dict):
-                for key in ("tools", "tool_choice", "parallel_tool_calls"):
-                    extra.pop(key, None)
-            params.pop("parallel_tool_calls", None)
-            if params.get("tools"):
-                params["tool_choice"] = {"type": "none"} if wire == "anthropic" else "none"
+                for key in PROVIDER_TOOL_FIELDS:
+                    if extra.get(key) is not False:
+                        extra.pop(key, None)
+                if not params.get("tools"):
+                    for key in ("tool_choice", "parallel_tool_calls", "function_call"):
+                        extra.pop(key, None)
         return params
 
     def retry_active_request(self) -> bool:
@@ -747,6 +752,12 @@ class ModelClient:
                     sources[url] = {"url": url, "title": str(item.get("title") or "")}
         return list(sources.values())
 
+    def has_provider_tools(self, route: ProviderConfig) -> bool:
+        """Count only active builtins and request extensions that can run remotely."""
+        if any(key in route.extra_body and route.extra_body[key] is not False for key in PROVIDER_TOOL_FIELDS):
+            return True
+        return bool(self.builtin_tools(self.resolved(route), strict=False))
+
     def builtin_tools(self, resolved: ResolvedProvider | None = None, *, strict: bool = True) -> list[Json]:
         """Provider-side tool entries, copied so a request cannot mutate the loaded config.
 
@@ -763,7 +774,7 @@ class ModelClient:
         not to the status bar, `/status`, or the resume that merely measures the payload.
         """
 
-        if not self.allow_tool_calls:
+        if not self.allow_provider_tools:
             return []
         provider = self.session.config.provider
         entries = provider.builtin_tools

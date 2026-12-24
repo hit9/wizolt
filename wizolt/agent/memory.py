@@ -237,7 +237,7 @@ class SessionMemory:
         self, pending: list[list[int]], entry: str, provider: ProviderConfig, fork: tuple[list[Json], list[Json], str, ProviderConfig] | None
     ) -> None:
         s = self.session
-        client = ModelClient(s, allow_tool_calls=False)
+        client = ModelClient(s, allow_provider_tools=False)
         try:
             facts = await run_blocking(lambda: self.store.list(limit=60))
 

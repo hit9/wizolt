@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Memory now defaults to off. Use `/memory on` to enable learning, recall and the Memory tool. Explicit settings and saved memories are preserved.
+- Memory extraction keeps local tool settings unchanged to support prefix caching. Active provider-side tools trigger a shorter request without tools. Returned calls are rejected without execution. Updated the configuration guide and added offline tests for Chat, Responses and Anthropic.
+
 ## 0.85.1 - 2026-12-23
 
 - System One memory scoring can reuse an existing provider whose HTTPS base URL ends in `/v1`. Set `memory.systemone_model` to choose a decision model without changing chat or extraction. Added configuration examples and offline routing tests.

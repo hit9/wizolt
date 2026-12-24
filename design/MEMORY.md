@@ -1,6 +1,6 @@
 # Long-term memory
 
-A root session owns the memory runtime. Children keep their own Note and do not write
+Memory is opt-in. A root session owns the memory runtime. Children keep their own Note and do not write
 or automatically read the parent's memories. AGENTS.md is the place for binding rules.
 Memories are fallible background information and grant no permissions.
 
@@ -30,9 +30,11 @@ compaction and bounded shutdown share a flush path. Advance only through the fro
 batch on success, including a valid empty result. No periodic job outside the session.
 
 The final model route decides what can be sent, including after interception.
-On the same route reuse the sent prefix and local schemas with an appended extraction
-instruction. Disable tool calls and omit provider-side tools. On another route send
-only a bounded projection of unprocessed turns. Keep whole turns where possible,
+On the same route with only local tools, reuse the sent prefix, schemas and tool
+choice with an appended extraction instruction. Reject returned calls without
+execution and retain the pending batch. Active provider-side tools can run before
+the reply arrives, so use a bounded projection of unprocessed turns without tools
+for those requests and whenever the route changes. Keep whole turns where possible,
 shortening the first oversized turn before JSON encoding. Advance only through the
 turns sent, including if cancellation races a successful write. Exclude reasoning, attachments, injected context and
 raw tool output from that projection. Memory usage is separate from the foreground
